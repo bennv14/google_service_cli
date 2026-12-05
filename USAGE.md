@@ -35,7 +35,7 @@ it, and put `gsvc` somewhere on your `PATH`.
 
 ### From source
 
-Requires Go 1.24+.
+Requires Go 1.27+.
 
 ```bash
 git clone https://github.com/bennv14/google_service_cli.git

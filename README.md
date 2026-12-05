@@ -20,7 +20,7 @@ Download for Linux or Windows from the
 
 ### From source
 
-Requires Go 1.24+.
+Requires Go 1.27+.
 
 ```bash
 git clone https://github.com/bennv14/google_service_cli.git
