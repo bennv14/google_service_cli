@@ -73,13 +73,10 @@ func (o RenderOpts) hyper(url, text string) string {
 func writeRow(w io.Writer, prefix string, left, right seg) {
 	fmt.Fprint(w, prefix, left.out)
 	if right.plain != "" {
-		n := lineWidth -
-			utf8.RuneCountInString(prefix) -
-			utf8.RuneCountInString(left.plain) -
-			utf8.RuneCountInString(right.plain)
-		if n < 2 {
-			n = 2
-		}
+		n := max(lineWidth-
+			utf8.RuneCountInString(prefix)-
+			utf8.RuneCountInString(left.plain)-
+			utf8.RuneCountInString(right.plain), 2)
 		fmt.Fprint(w, strings.Repeat(" ", n), right.out)
 	}
 	fmt.Fprintln(w)
@@ -340,7 +337,7 @@ func wrapText(s string, width int) []string {
 		return nil
 	}
 	var out []string
-	for _, para := range strings.Split(s, "\n") {
+	for para := range strings.SplitSeq(s, "\n") {
 		words := strings.Fields(para)
 		if len(words) == 0 {
 			continue

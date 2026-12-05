@@ -200,7 +200,7 @@ func TestTextWrapsLongMessages(t *testing.T) {
 	if err := r.Text(&buf); err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range strings.Split(buf.String(), "\n") {
+	for line := range strings.SplitSeq(buf.String(), "\n") {
 		if len([]rune(line)) > lineWidth {
 			t.Fatalf("line exceeds %d columns: %q", lineWidth, line)
 		}
@@ -432,4 +432,3 @@ func TestSingleMessageText(t *testing.T) {
 		t.Fatalf("SingleMessage.Text mismatch\n--- got ---\n%s\n--- want ---\n%s", buf.String(), want)
 	}
 }
-

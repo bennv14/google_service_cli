@@ -58,8 +58,7 @@ func (s *svc) Command(d *service.Deps) *cobra.Command {
 }
 
 func friendlyErr(err error) error {
-	var gErr *googleapi.Error
-	if errors.As(err, &gErr) {
+	if gErr, ok := errors.AsType[*googleapi.Error](err); ok {
 		switch gErr.Code {
 		case 404:
 			return fmt.Errorf("spreadsheet not found (verify spreadsheet ID): %w", err)
@@ -162,7 +161,7 @@ func getCmd(d *service.Deps) *cobra.Command {
 	return c
 }
 
-type valueWriteFunc func(ctx context.Context, spreadsheetID, writeRange string, values [][]interface{}, inputOption string) (*UpdateResult, error)
+type valueWriteFunc func(ctx context.Context, spreadsheetID, writeRange string, values [][]any, inputOption string) (*UpdateResult, error)
 
 func valueWriteCmd(d *service.Deps, use string, aliases []string, short string, fn func(*Client) valueWriteFunc) *cobra.Command {
 	var (

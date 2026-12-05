@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,10 +52,8 @@ func NewEngine(api API, dir Directory) *Engine { return &Engine{api: api, dir: d
 func (e *Engine) warn(msg string) {
 	e.warnMu.Lock()
 	defer e.warnMu.Unlock()
-	for _, w := range e.warns {
-		if w == msg {
-			return
-		}
+	if slices.Contains(e.warns, msg) {
+		return
 	}
 	e.warns = append(e.warns, msg)
 }
@@ -308,7 +307,7 @@ func (e *Engine) scanSpaces(ctx context.Context, spaces []*chatapi.Space, q Quer
 
 	var wg sync.WaitGroup
 	var progMu sync.Mutex
-	var done int32
+	var done atomic.Int32
 	sem := make(chan struct{}, maxConcurrentSpaces)
 
 launch:
@@ -340,7 +339,7 @@ launch:
 				}
 			}
 			if q.Progress != nil {
-				n := atomic.AddInt32(&done, 1)
+				n := done.Add(1)
 				progMu.Lock()
 				fmt.Fprintf(q.Progress, "\rscanning spaces %d/%d", n, len(spaces))
 				progMu.Unlock()

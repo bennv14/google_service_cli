@@ -160,7 +160,7 @@ func (c *Client) GetValues(ctx context.Context, spreadsheetID, readRange, render
 }
 
 // AppendValues appends rows of data after existing data in the specified range.
-func (c *Client) AppendValues(ctx context.Context, spreadsheetID, writeRange string, values [][]interface{}, inputOption string) (*UpdateResult, error) {
+func (c *Client) AppendValues(ctx context.Context, spreadsheetID, writeRange string, values [][]any, inputOption string) (*UpdateResult, error) {
 	inputOpt, err := resolveInputOption(inputOption)
 	if err != nil {
 		return nil, err
@@ -191,7 +191,7 @@ func (c *Client) AppendValues(ctx context.Context, spreadsheetID, writeRange str
 }
 
 // UpdateValues writes or overwrites values in a specified cell range.
-func (c *Client) UpdateValues(ctx context.Context, spreadsheetID, writeRange string, values [][]interface{}, inputOption string) (*UpdateResult, error) {
+func (c *Client) UpdateValues(ctx context.Context, spreadsheetID, writeRange string, values [][]any, inputOption string) (*UpdateResult, error) {
 	inputOpt, err := resolveInputOption(inputOption)
 	if err != nil {
 		return nil, err

@@ -4,6 +4,7 @@ package version
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -34,10 +35,8 @@ func parseSemVer(raw string) (semVer, error) {
 			return semVer{}, fmt.Errorf("invalid semver %q: empty prerelease", raw)
 		}
 		pre = strings.Split(preStr, ".")
-		for _, p := range pre {
-			if p == "" {
-				return semVer{}, fmt.Errorf("invalid semver %q: empty prerelease identifier", raw)
-			}
+		if slices.Contains(pre, "") {
+			return semVer{}, fmt.Errorf("invalid semver %q: empty prerelease identifier", raw)
 		}
 		s = s[:idx]
 	}

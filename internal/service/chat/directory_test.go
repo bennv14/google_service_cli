@@ -95,7 +95,7 @@ func TestPeopleDirectoryOmitsUnknownIDsWithoutFailing(t *testing.T) {
 func TestPeopleDirectorySplitsBatchesAtFifty(t *testing.T) {
 	known := map[string]Person{}
 	var ids []string
-	for i := 0; i < 51; i++ {
+	for i := range 51 {
 		id := "users/" + string(rune('a'+i%26)) + string(rune('a'+i/26))
 		ids = append(ids, id)
 		known["people/"+strings.TrimPrefix(id, "users/")] = Person{Name: id}
@@ -183,4 +183,3 @@ func TestLookupCancelledContext(t *testing.T) {
 		t.Fatalf("Lookup with cancelled context got error %v, want %v", lookupErr, context.Canceled)
 	}
 }
-

@@ -14,8 +14,7 @@ func Friendly(err error) error {
 	if err == nil {
 		return nil
 	}
-	var ge *googleapi.Error
-	if errors.As(err, &ge) {
+	if ge, ok := errors.AsType[*googleapi.Error](err); ok {
 		switch {
 		case ge.Code == 403 && apiNotEnabled(ge):
 			return fmt.Errorf("the Google Chat API is not enabled for this OAuth client's GCP project: "+
