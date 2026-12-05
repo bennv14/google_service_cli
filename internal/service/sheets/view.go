@@ -98,10 +98,10 @@ func (i SpreadsheetInfo) Text(w io.Writer) error {
 
 // ValueRange represents a 2D matrix of cell values.
 type ValueRange struct {
-	SpreadsheetID  string          `json:"spreadsheetId,omitempty"`
-	Range          string          `json:"range"`
-	MajorDimension string          `json:"majorDimension,omitempty"`
-	Values         [][]interface{} `json:"values"`
+	SpreadsheetID  string  `json:"spreadsheetId,omitempty"`
+	Range          string  `json:"range"`
+	MajorDimension string  `json:"majorDimension,omitempty"`
+	Values         [][]any `json:"values"`
 }
 
 func (v ValueRange) Headers() []string {
@@ -129,7 +129,7 @@ func (v ValueRange) Rows() [][]string {
 	rows := make([][]string, 0, len(v.Values))
 	for _, row := range v.Values {
 		r := make([]string, maxCols)
-		for c := 0; c < maxCols; c++ {
+		for c := range maxCols {
 			if c < len(row) && row[c] != nil {
 				r[c] = sanitizeTableCell(fmt.Sprintf("%v", row[c]))
 			} else {

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -173,13 +174,7 @@ func TestLoginRequestsEveryServicesScopes(t *testing.T) {
 		"https://www.googleapis.com/auth/chat.users.readstate.readonly",
 		"https://www.googleapis.com/auth/directory.readonly",
 	} {
-		found := false
-		for _, s := range scopes {
-			if s == want {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(scopes, want)
 		if !found {
 			t.Errorf("auth login would not request %q; got %v", want, scopes)
 		}

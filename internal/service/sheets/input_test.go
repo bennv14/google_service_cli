@@ -14,7 +14,7 @@ func TestParseValuesFromPositionalArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	expected := [][]interface{}{
+	expected := [][]any{
 		{"apple", "123", "true"},
 	}
 	if !reflect.DeepEqual(vals, expected) {
@@ -30,7 +30,7 @@ func TestParseValuesFromCSVReader(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	expected := [][]interface{}{
+	expected := [][]any{
 		{"Name", "Age", "City"},
 		{"Alice", "30", "New York"},
 		{"Bob", "25", "San Francisco"},
@@ -52,7 +52,7 @@ func TestParseValuesFromFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	expected := [][]interface{}{
+	expected := [][]any{
 		{"Product", "Price"},
 		{"Widget", "19.99"},
 		{"Gadget", "29.99"},
@@ -107,7 +107,7 @@ func TestParseValuesFromOSFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	expected := [][]interface{}{
+	expected := [][]any{
 		{"ColA", "ColB"},
 		{"Val1", "Val2"},
 	}
@@ -124,7 +124,7 @@ func TestParseValuesEmptyReaderFallsBackToArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	expected := [][]interface{}{
+	expected := [][]any{
 		{"fallback", "arg"},
 	}
 	if !reflect.DeepEqual(vals, expected) {
@@ -149,7 +149,7 @@ func TestParseValuesEmptyOSFileFallsBackToArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	expected := [][]interface{}{
+	expected := [][]any{
 		{"fallback", "arg"},
 	}
 	if !reflect.DeepEqual(vals, expected) {

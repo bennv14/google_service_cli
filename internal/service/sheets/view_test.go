@@ -81,7 +81,7 @@ func TestValueRangeTableView(t *testing.T) {
 		SpreadsheetID:  "sheet-789",
 		Range:          "Sheet1!A1:C2",
 		MajorDimension: "ROWS",
-		Values: [][]interface{}{
+		Values: [][]any{
 			{"Header1", "Header2", "Header3"},
 			{"val1", 42, true},
 		},

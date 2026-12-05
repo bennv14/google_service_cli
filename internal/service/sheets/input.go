@@ -22,7 +22,7 @@ func CleanPath(path string) string {
 // 1. filePath (if non-empty)
 // 2. reader (if non-nil and has content)
 // 3. args (if non-empty)
-func ParseValues(filePath string, args []string, r io.Reader) ([][]interface{}, error) {
+func ParseValues(filePath string, args []string, r io.Reader) ([][]any, error) {
 	if filePath != "" {
 		f, err := os.Open(CleanPath(filePath))
 		if err != nil {
@@ -51,18 +51,18 @@ func ParseValues(filePath string, args []string, r io.Reader) ([][]interface{}, 
 	}
 
 	if len(args) > 0 {
-		row := make([]interface{}, len(args))
+		row := make([]any, len(args))
 		for i, a := range args {
 			row[i] = a
 		}
-		return [][]interface{}{row}, nil
+		return [][]any{row}, nil
 	}
 
 	return nil, errors.New("no input data provided: specify values, a CSV file via -f/--file, or pipe CSV to stdin")
 }
 
 // ParseCSV reads CSV data from an io.Reader and converts it into a 2D interface slice.
-func ParseCSV(r io.Reader) ([][]interface{}, error) {
+func ParseCSV(r io.Reader) ([][]any, error) {
 	csvReader := csv.NewReader(r)
 	csvReader.FieldsPerRecord = -1 // Allow variable number of fields per row
 	records, err := csvReader.ReadAll()
@@ -70,12 +70,12 @@ func ParseCSV(r io.Reader) ([][]interface{}, error) {
 		return nil, fmt.Errorf("failed to parse CSV: %w", err)
 	}
 	if len(records) == 0 {
-		return [][]interface{}{}, nil
+		return [][]any{}, nil
 	}
 
-	vals := make([][]interface{}, len(records))
+	vals := make([][]any, len(records))
 	for i, record := range records {
-		row := make([]interface{}, len(record))
+		row := make([]any, len(record))
 		for j, cell := range record {
 			row[j] = cell
 		}

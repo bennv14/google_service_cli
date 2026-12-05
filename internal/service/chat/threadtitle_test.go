@@ -150,7 +150,7 @@ func TestEachRunRefetchesTheHead(t *testing.T) {
 		return rawMsg(name, "spaces/A/threads/t1", "users/1", "Linh", "Friday deploy plan", "2026-07-20T09:00:00Z"), nil
 	}
 	e := NewEngine(api, &fakeDirectory{})
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if _, err := e.Run(context.Background(), Query{Now: fixedTime(t, "2026-07-26T00:00:00Z")}); err != nil {
 			t.Fatalf("run %d: %v", i+1, err)
 		}
@@ -451,7 +451,7 @@ func TestCancelledContextStopsHeadFetching(t *testing.T) {
 	cancel()
 
 	groups := []SpaceGroup{{Space: SpaceInfo{ID: "spaces/A", Name: "Alpha"}}}
-	for i := 0; i < threads; i++ {
+	for i := range threads {
 		tid := fmt.Sprintf("t%d", i)
 		groups[0].Threads = append(groups[0].Threads, ThreadGroup{
 			// Partial is what makes a head worth fetching, so without it this

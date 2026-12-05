@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -111,9 +112,7 @@ launch:
 				}
 				return
 			}
-			for id, p := range people {
-				out[id] = p
-			}
+			maps.Copy(out, people)
 		}(ids[start:end])
 	}
 	wg.Wait()

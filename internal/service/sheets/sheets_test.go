@@ -290,7 +290,7 @@ func TestClientAppendAndUpdateValues(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	appRes, err := cl.AppendValues(ctx, "sheet-abc", "Sheet1!A1", [][]interface{}{{"test", 123}}, "user_entered")
+	appRes, err := cl.AppendValues(ctx, "sheet-abc", "Sheet1!A1", [][]any{{"test", 123}}, "user_entered")
 	if err != nil {
 		t.Fatalf("AppendValues() failed: %v", err)
 	}
@@ -298,7 +298,7 @@ func TestClientAppendAndUpdateValues(t *testing.T) {
 		t.Fatalf("unexpected append result: %+v", appRes)
 	}
 
-	upRes, err := cl.UpdateValues(ctx, "sheet-abc", "Sheet1!A1:B1", [][]interface{}{{"test", 123}}, "raw")
+	upRes, err := cl.UpdateValues(ctx, "sheet-abc", "Sheet1!A1:B1", [][]any{{"test", 123}}, "raw")
 	if err != nil {
 		t.Fatalf("UpdateValues() failed: %v", err)
 	}
