@@ -107,17 +107,24 @@ func TestChatServiceNameAndScopes(t *testing.T) {
 	if s.Name() != "chat" {
 		t.Fatalf("Name() = %q", s.Name())
 	}
-	if len(s.Scopes()) != 5 {
+	if len(s.Scopes()) != 6 {
 		t.Fatalf("Scopes() = %v", s.Scopes())
 	}
 	hasWrite := false
+	hasPins := false
 	for _, sc := range s.Scopes() {
 		if sc == chatapi.ChatMessagesScope {
 			hasWrite = true
 		}
+		if sc == chatapi.ChatSpacesPinsScope {
+			hasPins = true
+		}
 	}
 	if !hasWrite {
 		t.Errorf("Scopes() %v missing %q", s.Scopes(), chatapi.ChatMessagesScope)
+	}
+	if !hasPins {
+		t.Errorf("Scopes() %v missing %q", s.Scopes(), chatapi.ChatSpacesPinsScope)
 	}
 }
 

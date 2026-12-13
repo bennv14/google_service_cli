@@ -15,10 +15,12 @@ import (
 )
 
 // OAuthScopes lists the scopes requested for Google Chat and People directory
-// resolution. ChatMessagesScope enables sending, editing, deleting messages,
-// uploading attachments, and managing reactions.
+// resolution. ChatSpacesPinsScope enables listing, creating, and deleting
+// pinned messages. ChatMessagesScope enables sending, editing, deleting
+// messages, uploading attachments, and managing reactions.
 var OAuthScopes = []string{
 	chatapi.ChatSpacesReadonlyScope,
+	chatapi.ChatSpacesPinsScope,
 	chatapi.ChatMessagesReadonlyScope,
 	chatapi.ChatMessagesScope,
 	chatapi.ChatUsersReadstateReadonlyScope,
@@ -33,6 +35,7 @@ const (
 		"attachment(name,contentName,contentType,source,attachmentDataRef(resourceName),driveDataRef(driveFileId),downloadUri)"
 	pageSize         = 1000
 	reactionPageSize = 100
+	pinPageSize      = 100
 
 	// probeFields is all the newest-message probe needs: who sent it.
 	probeFields = "sender(name)"
@@ -339,3 +342,47 @@ func (c *Client) DeleteReaction(ctx context.Context, name string) error {
 	return err
 }
 
+// ListMessagePins returns all message pins in parent ("spaces/{id}"), following
+// all pages.
+func (c *Client) ListMessagePins(ctx context.Context, parent string) ([]*chatapi.MessagePin, error) {
+	var out []*chatapi.MessagePin
+	token := ""
+	for page := 0; ; page++ {
+		if page >= maxPages {
+			return nil, fmt.Errorf("chat: list message pins exceeded %d pages; refusing to keep paging", maxPages)
+		}
+		call := c.svc.Spaces.MessagePins.List(parent).Context(ctx).
+			PageSize(pinPageSize).
+			Fields("messagePins(name,message),nextPageToken")
+		if token != "" {
+			call = call.PageToken(token)
+		}
+		res, err := call.Do()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, res.MessagePins...)
+		if res.NextPageToken == "" {
+			return out, nil
+		}
+		if res.NextPageToken == token {
+			return nil, fmt.Errorf("chat: list message pins got a repeating page token %q; refusing to keep paging", token)
+		}
+		token = res.NextPageToken
+	}
+}
+
+// CreateMessagePin pins messageName ("spaces/{sid}/messages/{mid}") in parent
+// ("spaces/{sid}").
+func (c *Client) CreateMessagePin(ctx context.Context, parent, messageName string) (*chatapi.MessagePin, error) {
+	return c.svc.Spaces.MessagePins.Create(parent, &chatapi.MessagePin{
+		Message: messageName,
+	}).Context(ctx).Do()
+}
+
+// DeleteMessagePin deletes a pin by resource name
+// ("spaces/{sid}/messagePins/{mid}").
+func (c *Client) DeleteMessagePin(ctx context.Context, name string) error {
+	_, err := c.svc.Spaces.MessagePins.Delete(name).Context(ctx).Do()
+	return err
+}

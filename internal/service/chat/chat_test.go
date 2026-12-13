@@ -32,6 +32,7 @@ func newTestClient(t *testing.T, h http.HandlerFunc) *Client {
 func TestOAuthScopes(t *testing.T) {
 	want := []string{
 		"https://www.googleapis.com/auth/chat.spaces.readonly",
+		"https://www.googleapis.com/auth/chat.spaces.pins",
 		"https://www.googleapis.com/auth/chat.messages.readonly",
 		"https://www.googleapis.com/auth/chat.messages",
 		"https://www.googleapis.com/auth/chat.users.readstate.readonly",
@@ -470,3 +471,139 @@ func TestMessageFieldsIncludesAttachments(t *testing.T) {
 	}
 }
 
+func TestListMessagePinsPaginates(t *testing.T) {
+	var calls int
+	var gotPageSize, gotFields string
+	cl := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/spaces/A/messagePins" {
+			http.NotFound(w, r)
+			return
+		}
+		calls++
+		gotPageSize = r.URL.Query().Get("pageSize")
+		gotFields = r.URL.Query().Get("fields")
+		if r.URL.Query().Get("pageToken") == "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"messagePins": []map[string]any{
+					{"name": "spaces/A/messagePins/t1.m1", "message": "spaces/A/messages/t1.m1"},
+				},
+				"nextPageToken": "tok2",
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"messagePins": []map[string]any{
+				{"name": "spaces/A/messagePins/t2.m2", "message": "spaces/A/messages/t2.m2"},
+			},
+		})
+	})
+
+	pins, err := cl.ListMessagePins(context.Background(), "spaces/A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 requests, got %d", calls)
+	}
+	if gotPageSize != "100" {
+		t.Fatalf("pageSize = %q, want 100", gotPageSize)
+	}
+	if gotFields != "messagePins(name,message),nextPageToken" {
+		t.Fatalf("fields = %q, want messagePins(name,message),nextPageToken", gotFields)
+	}
+	if len(pins) != 2 || pins[0].Message != "spaces/A/messages/t1.m1" || pins[1].Name != "spaces/A/messagePins/t2.m2" {
+		t.Fatalf("ListMessagePins() = %+v", pins)
+	}
+}
+
+func TestListMessagePinsStopsOnRepeatingPageToken(t *testing.T) {
+	var calls int
+	cl := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"messagePins": []map[string]any{
+				{"name": "spaces/A/messagePins/t1.m1", "message": "spaces/A/messages/t1.m1"},
+			},
+			"nextPageToken": "same-tok",
+		})
+	})
+
+	_, err := cl.ListMessagePins(context.Background(), "spaces/A")
+	if err == nil {
+		t.Fatal("expected an error for a repeating page token, got nil")
+	}
+	if !strings.Contains(err.Error(), "repeating page token") {
+		t.Fatalf("err = %q, want mention of a repeating page token", err.Error())
+	}
+	if calls != 2 {
+		t.Fatalf("expected exactly 2 requests before detecting the repeat, got %d", calls)
+	}
+}
+
+func TestListMessagePinsStopsAtMaxPages(t *testing.T) {
+	var calls int
+	cl := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"messagePins": []map[string]any{
+				{"name": "spaces/A/messagePins/t1.m1", "message": "spaces/A/messages/t1.m1"},
+			},
+			"nextPageToken": fmt.Sprintf("tok-%d", calls),
+		})
+	})
+
+	_, err := cl.ListMessagePins(context.Background(), "spaces/A")
+	if err == nil {
+		t.Fatal("expected an error once the page cap is exceeded, got nil")
+	}
+	if !strings.Contains(err.Error(), fmt.Sprintf("%d pages", maxPages)) {
+		t.Fatalf("err = %q, want mention of the %d page cap", err.Error(), maxPages)
+	}
+	if calls != maxPages {
+		t.Fatalf("expected exactly %d requests, got %d", maxPages, calls)
+	}
+}
+
+func TestCreateMessagePin(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotBody map[string]any
+	cl := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"name":    "spaces/A/messagePins/t1.m1",
+			"message": gotBody["message"],
+		})
+	})
+
+	pin, err := cl.CreateMessagePin(context.Background(), "spaces/A", "spaces/A/messages/t1.m1")
+	if err != nil {
+		t.Fatalf("CreateMessagePin error: %v", err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/v1/spaces/A/messagePins" {
+		t.Fatalf("request = %s %s, want POST /v1/spaces/A/messagePins", gotMethod, gotPath)
+	}
+	if gotBody["message"] != "spaces/A/messages/t1.m1" {
+		t.Fatalf("body message = %v, want spaces/A/messages/t1.m1", gotBody["message"])
+	}
+	if pin.Name != "spaces/A/messagePins/t1.m1" || pin.Message != "spaces/A/messages/t1.m1" {
+		t.Fatalf("pin = %+v", pin)
+	}
+}
+
+func TestDeleteMessagePin(t *testing.T) {
+	var gotMethod, gotPath string
+	cl := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		_ = json.NewEncoder(w).Encode(map[string]any{})
+	})
+
+	if err := cl.DeleteMessagePin(context.Background(), "spaces/A/messagePins/t1.m1"); err != nil {
+		t.Fatalf("DeleteMessagePin error: %v", err)
+	}
+	if gotMethod != http.MethodDelete || gotPath != "/v1/spaces/A/messagePins/t1.m1" {
+		t.Fatalf("request = %s %s, want DELETE /v1/spaces/A/messagePins/t1.m1", gotMethod, gotPath)
+	}
+}
