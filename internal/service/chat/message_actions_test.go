@@ -822,6 +822,10 @@ func TestWriterPin(t *testing.T) {
 			"spaces/A /messages/t1.m1",
 			"spaces/A /messages/custom-id",
 			"linh@example.com/t1/m1",
+			"spaces/../messages/t1.m1",
+			"spaces/A/messages/..",
+			"spaces/A/messages/t1%2F..",
+			"spaces/A/messages/t1\x00",
 			"",
 			"   ",
 		}
@@ -964,6 +968,10 @@ func TestWriterUnpin(t *testing.T) {
 			"spaces/A/messagePins/custom?foo=bar#x",
 			"spaces/A /messagePins/t1.m1",
 			"spaces/A/messages/custom?foo=bar#x",
+			"spaces/A/messagePins/..",
+			"spaces/../messagePins/t1.m1",
+			"spaces/A/messagePins/t1%2F..",
+			"spaces/A/messagePins/t1\x1b",
 		}
 		for _, badRef := range badRefs {
 			api := &fakeWriteAPI{spaces: []*chatapi.Space{{Name: "spaces/A", DisplayName: "Backend Team"}}}

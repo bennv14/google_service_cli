@@ -273,6 +273,7 @@ func TestChatPinsCLITextTableJSONAndStderrHygiene(t *testing.T) {
 		for _, args := range [][]string{
 			{"pins", "Backend Team"},
 			{"pins", "linh@example.com"},
+			{"pins", "spaces/.."},
 			{"pins", "spaces/A", "--group", "sideways"},
 		} {
 			var out bytes.Buffer
@@ -420,6 +421,7 @@ func TestChatPinAndUnpinCLI(t *testing.T) {
 			{"pin", "t1.m1", "--space", "Backend Team"},
 			{"pin", "A/t1/m1", "--space", "B"},
 			{"unpin", "spaces/A/messagePins/t1.m1", "--space", "B"},
+			{"unpin", "spaces/A/messagePins/.."},
 		} {
 			var out bytes.Buffer
 			deps := testDeps(t, srv, "text", false, &out)

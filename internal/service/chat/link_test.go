@@ -233,6 +233,13 @@ func TestQualifySpaceID(t *testing.T) {
 		{name: "extra slash in bare ID", in: "AAAA/BBBB", wantError: true},
 		{name: "query string character", in: "AAAA?foo=1", wantError: true},
 		{name: "fragment character", in: "AAAA#top", wantError: true},
+		{name: "single dot", in: ".", wantError: true},
+		{name: "double dot", in: "..", wantError: true},
+		{name: "spaces prefix with single dot", in: "spaces/.", wantError: true},
+		{name: "spaces prefix with double dot", in: "spaces/..", wantError: true},
+		{name: "percent encoding", in: "AAAA%2F..", wantError: true},
+		{name: "null control byte", in: "AAAA\x00", wantError: true},
+		{name: "ANSI escape control char", in: "AAAA\x1b[31m", wantError: true},
 	}
 
 	for _, c := range cases {
@@ -320,5 +327,3 @@ func TestPinResourceNameHelpers(t *testing.T) {
 		}
 	})
 }
-
-

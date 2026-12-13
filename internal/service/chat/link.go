@@ -201,7 +201,6 @@ func qualifyMessage(ref, spaceFlag string) (string, error) {
 	return "", fmt.Errorf("invalid message ID %q: expected format spaceId/threadId/messageId, URL, spaces/{spaceId}/messages/{threadId}.{messageId}, or threadId.messageId with --space", ref)
 }
 
-
 // qualifySpaceID validates and normalizes an explicit space ID reference into
 // "spaces/{id}". It accepts either "spaces/{id}" or a bare "{id}" and rejects
 // empty values, whitespace, emails, URLs, query/fragment delimiters, and
@@ -226,11 +225,11 @@ func qualifySpaceID(ref string) (string, error) {
 }
 
 func isValidSpaceIDSegment(s string) bool {
-	if s == "" || strings.ContainsAny(s, "/@?#:\\") {
+	if s == "" || s == "." || s == ".." || strings.ContainsAny(s, "/@?#:\\%") {
 		return false
 	}
 	for _, r := range s {
-		if unicode.IsSpace(r) {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
 			return false
 		}
 	}
