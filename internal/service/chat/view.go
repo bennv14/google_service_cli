@@ -111,6 +111,7 @@ type Summary struct {
 	Threads  int
 	Unread   int
 	Window   string // human description of the time window, e.g. "2 days"
+	Pinned   bool
 }
 
 func (s Summary) String() string {
@@ -118,7 +119,11 @@ func (s Summary) String() string {
 	if s.Window != "" {
 		parts = append(parts, s.Window)
 	}
-	parts = append(parts, plural(s.Messages, "message", "messages"))
+	if s.Pinned {
+		parts = append(parts, plural(s.Messages, "pinned message", "pinned messages"))
+	} else {
+		parts = append(parts, plural(s.Messages, "message", "messages"))
+	}
 	if s.Threads > 0 {
 		parts = append(parts, plural(s.Threads, "thread", "threads"))
 	}
@@ -265,6 +270,19 @@ func (rr ReactionResult) Headers() []string { return []string{"ACTION", "EMOJI",
 
 func (rr ReactionResult) Rows() [][]string {
 	return [][]string{{rr.Action, rr.Emoji, rr.MessageID}}
+}
+
+// PinResult is the output of `gsvc chat pin` and `gsvc chat unpin`.
+type PinResult struct {
+	Action    string `json:"action"`
+	MessageID string `json:"messageId"`
+	Name      string `json:"name"`
+}
+
+func (pr PinResult) Headers() []string { return []string{"ACTION", "MESSAGE"} }
+
+func (pr PinResult) Rows() [][]string {
+	return [][]string{{pr.Action, pr.MessageID}}
 }
 
 // plural renders "1 space" / "2 spaces".

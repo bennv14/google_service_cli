@@ -148,6 +148,12 @@ func TestSummaryString(t *testing.T) {
 			"scanned 1 space · 7 days · 1 message"},
 		{Summary{Spaces: 3},
 			"scanned 3 spaces · 0 messages"},
+		{Summary{Spaces: 2, Messages: 5, Threads: 3, Pinned: true},
+			"scanned 2 spaces · 5 pinned messages · 3 threads"},
+		{Summary{Spaces: 1, Messages: 1, Threads: 1, Pinned: true},
+			"scanned 1 space · 1 pinned message · 1 thread"},
+		{Summary{Spaces: 1, Messages: 0, Pinned: true},
+			"scanned 1 space · 0 pinned messages"},
 	}
 	for _, c := range cases {
 		if got := c.in.String(); got != c.want {
@@ -308,5 +314,43 @@ func TestReactionResultViews(t *testing.T) {
 	}
 	if buf.String() != "Removed 👍 reaction from A/t1/m1\n" {
 		t.Fatalf("removed Text = %q", buf.String())
+	}
+}
+
+func TestPinResultViews(t *testing.T) {
+	pinned := PinResult{
+		Action:    "pinned",
+		MessageID: "AAAA/t1/m1",
+		Name:      "spaces/AAAA/messagePins/t1.m1",
+	}
+
+	b, err := json.Marshal(pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["action"] != "pinned" || got["messageId"] != "AAAA/t1/m1" || got["name"] != "spaces/AAAA/messagePins/t1.m1" {
+		t.Fatalf("JSON = %v", got)
+	}
+
+	if h := pinned.Headers(); len(h) != 2 || h[0] != "ACTION" || h[1] != "MESSAGE" {
+		t.Fatalf("Headers = %v", h)
+	}
+	rows := pinned.Rows()
+	if len(rows) != 1 || rows[0][0] != "pinned" || rows[0][1] != "AAAA/t1/m1" {
+		t.Fatalf("Rows = %v", rows)
+	}
+
+	unpinned := PinResult{
+		Action:    "unpinned",
+		MessageID: "AAAA/t1/m1",
+		Name:      "spaces/AAAA/messagePins/t1.m1",
+	}
+	uRows := unpinned.Rows()
+	if len(uRows) != 1 || uRows[0][0] != "unpinned" || uRows[0][1] != "AAAA/t1/m1" {
+		t.Fatalf("unpinned Rows = %v", uRows)
 	}
 }

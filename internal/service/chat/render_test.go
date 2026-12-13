@@ -432,3 +432,31 @@ func TestSingleMessageText(t *testing.T) {
 		t.Fatalf("SingleMessage.Text mismatch\n--- got ---\n%s\n--- want ---\n%s", buf.String(), want)
 	}
 }
+
+func TestPinResultText(t *testing.T) {
+	pinned := PinResult{
+		Action:    "pinned",
+		MessageID: "AAAA/t1/m1",
+		Name:      "spaces/AAAA/messagePins/t1.m1",
+	}
+	var buf bytes.Buffer
+	if err := pinned.Text(&buf); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := buf.String(), "Pinned message AAAA/t1/m1\n"; got != want {
+		t.Fatalf("pinned Text = %q, want %q", got, want)
+	}
+
+	unpinned := PinResult{
+		Action:    "unpinned",
+		MessageID: "AAAA/t1/m1",
+		Name:      "spaces/AAAA/messagePins/t1.m1",
+	}
+	buf.Reset()
+	if err := unpinned.Text(&buf); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := buf.String(), "Unpinned message AAAA/t1/m1\n"; got != want {
+		t.Fatalf("unpinned Text = %q, want %q", got, want)
+	}
+}
