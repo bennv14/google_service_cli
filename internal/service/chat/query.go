@@ -20,6 +20,7 @@ type API interface {
 	GetSpace(ctx context.Context, name string) (*chatapi.Space, error)
 	FindDirectMessage(ctx context.Context, userRef string) (*chatapi.Space, error)
 	ListMessages(ctx context.Context, parent string, o ListOpts) ([]*chatapi.Message, error)
+	ListMessagePins(ctx context.Context, parent string) ([]*chatapi.MessagePin, error)
 	SpaceReadState(ctx context.Context, spaceName string) (string, time.Time, error)
 	LatestMessages(ctx context.Context, parent string, n int) ([]*chatapi.Message, error)
 	// GetMessage fetches one message by name. It exists for thread titles: a

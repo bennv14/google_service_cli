@@ -248,6 +248,16 @@ type fakeWriteAPI struct {
 		parent string
 		filter string
 	}
+	listSpacesCalls int
+	createdPins     []struct {
+		parent      string
+		messageName string
+	}
+	createPinRespName  string
+	returnEmptyPinResp bool
+	createPinErr       error
+	deletedPins        []string
+	deletePinErr       error
 }
 
 func (f *fakeWriteAPI) GetSpace(_ context.Context, name string) (*chatapi.Space, error) {
@@ -267,6 +277,7 @@ func (f *fakeWriteAPI) FindDirectMessage(_ context.Context, userRef string) (*ch
 }
 
 func (f *fakeWriteAPI) ListSpaces(_ context.Context) ([]*chatapi.Space, error) {
+	f.listSpacesCalls++
 	return f.spaces, nil
 }
 
@@ -346,6 +357,32 @@ func (f *fakeWriteAPI) ListReactions(_ context.Context, parent, filter string) (
 func (f *fakeWriteAPI) DeleteReaction(_ context.Context, name string) error {
 	f.deletedReactions = append(f.deletedReactions, name)
 	return nil
+}
+
+func (f *fakeWriteAPI) CreateMessagePin(_ context.Context, parent, messageName string) (*chatapi.MessagePin, error) {
+	f.createdPins = append(f.createdPins, struct {
+		parent      string
+		messageName string
+	}{parent, messageName})
+	if f.createPinErr != nil {
+		return nil, f.createPinErr
+	}
+	if f.returnEmptyPinResp {
+		return &chatapi.MessagePin{}, nil
+	}
+	name := f.createPinRespName
+	if name == "" {
+		name, _ = pinNameFromMessage(messageName)
+	}
+	return &chatapi.MessagePin{
+		Name:    name,
+		Message: messageName,
+	}, nil
+}
+
+func (f *fakeWriteAPI) DeleteMessagePin(_ context.Context, name string) error {
+	f.deletedPins = append(f.deletedPins, name)
+	return f.deletePinErr
 }
 
 func TestWriterSendTargetingAndText(t *testing.T) {
@@ -649,6 +686,311 @@ func TestWriterReact(t *testing.T) {
 		}
 		if len(api.deletedReactions) != 0 {
 			t.Fatal("DeleteReaction must not be called")
+		}
+	})
+}
+
+func TestWriterPin(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("accepts all supported message reference formats", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			ref         string
+			space       string
+			wantParent  string
+			wantMessage string
+			wantMsgID   string
+			wantPinName string
+		}{
+			{
+				name:        "3-segment ID",
+				ref:         "AAAA9GOspFY/t1/m1",
+				wantParent:  "spaces/AAAA9GOspFY",
+				wantMessage: "spaces/AAAA9GOspFY/messages/t1.m1",
+				wantMsgID:   "AAAA9GOspFY/t1/m1",
+				wantPinName: "spaces/AAAA9GOspFY/messagePins/t1.m1",
+			},
+			{
+				name:        "Chat web URL",
+				ref:         "https://chat.google.com/room/AAAA9GOspFY/t1/m1",
+				wantParent:  "spaces/AAAA9GOspFY",
+				wantMessage: "spaces/AAAA9GOspFY/messages/t1.m1",
+				wantMsgID:   "AAAA9GOspFY/t1/m1",
+				wantPinName: "spaces/AAAA9GOspFY/messagePins/t1.m1",
+			},
+			{
+				name:        "canonical resource name",
+				ref:         "spaces/AAAA9GOspFY/messages/t1.m1",
+				wantParent:  "spaces/AAAA9GOspFY",
+				wantMessage: "spaces/AAAA9GOspFY/messages/t1.m1",
+				wantMsgID:   "AAAA9GOspFY/t1/m1",
+				wantPinName: "spaces/AAAA9GOspFY/messagePins/t1.m1",
+			},
+			{
+				name:        "non-dotted client-assigned resource name",
+				ref:         "spaces/AAAA9GOspFY/messages/client-custom-id",
+				wantParent:  "spaces/AAAA9GOspFY",
+				wantMessage: "spaces/AAAA9GOspFY/messages/client-custom-id",
+				wantMsgID:   "spaces/AAAA9GOspFY/messages/client-custom-id",
+				wantPinName: "spaces/AAAA9GOspFY/messagePins/client-custom-id",
+			},
+			{
+				name:        "short dotted ID with bare space ID",
+				ref:         "t1.m1",
+				space:       "AAAA9GOspFY",
+				wantParent:  "spaces/AAAA9GOspFY",
+				wantMessage: "spaces/AAAA9GOspFY/messages/t1.m1",
+				wantMsgID:   "AAAA9GOspFY/t1/m1",
+				wantPinName: "spaces/AAAA9GOspFY/messagePins/t1.m1",
+			},
+			{
+				name:        "short slashed ID with full space resource name",
+				ref:         "t1/m1",
+				space:       "spaces/AAAA9GOspFY",
+				wantParent:  "spaces/AAAA9GOspFY",
+				wantMessage: "spaces/AAAA9GOspFY/messages/t1.m1",
+				wantMsgID:   "AAAA9GOspFY/t1/m1",
+				wantPinName: "spaces/AAAA9GOspFY/messagePins/t1.m1",
+			},
+		}
+
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				api := &fakeWriteAPI{}
+				w := NewWriter(api, nil)
+				res, err := w.Pin(ctx, c.ref, c.space)
+				if err != nil {
+					t.Fatalf("Pin(%q, %q) error: %v", c.ref, c.space, err)
+				}
+				if api.listSpacesCalls != 0 {
+					t.Fatalf("ListSpaces must not be called, got %d", api.listSpacesCalls)
+				}
+				if len(api.createdPins) != 1 || api.createdPins[0].parent != c.wantParent || api.createdPins[0].messageName != c.wantMessage {
+					t.Fatalf("createdPins = %+v, want parent=%q msg=%q", api.createdPins, c.wantParent, c.wantMessage)
+				}
+				if res.Action != "pinned" || res.MessageID != c.wantMsgID || res.Name != c.wantPinName {
+					t.Fatalf("res = %+v", res)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects display name or email in --space without calling ListSpaces", func(t *testing.T) {
+		for _, badSpace := range []string{"Backend Team", "linh@example.com", "spaces/", "https://chat.google.com/room/A"} {
+			api := &fakeWriteAPI{spaces: []*chatapi.Space{{Name: "spaces/A", DisplayName: "Backend Team"}}}
+			w := NewWriter(api, nil)
+			if _, err := w.Pin(ctx, "t1.m1", badSpace); err == nil {
+				t.Errorf("Pin with --space %q succeeded, want error", badSpace)
+			}
+			if api.listSpacesCalls != 0 || len(api.createdPins) != 0 {
+				t.Fatalf("unexpected API calls for --space %q: listSpaces=%d createdPins=%d", badSpace, api.listSpacesCalls, len(api.createdPins))
+			}
+		}
+	})
+
+	t.Run("rejects conflicting --space against explicit message space", func(t *testing.T) {
+		api := &fakeWriteAPI{}
+		w := NewWriter(api, nil)
+		_, err := w.Pin(ctx, "A/t1/m1", "B")
+		if err == nil || !strings.Contains(err.Error(), "conflicts with --space") {
+			t.Fatalf("err = %v, want conflict error", err)
+		}
+		if len(api.createdPins) != 0 {
+			t.Fatal("CreateMessagePin must not be called on space conflict")
+		}
+	})
+
+	t.Run("falls back to derived pin name when API response omits name", func(t *testing.T) {
+		api := &fakeWriteAPI{returnEmptyPinResp: true}
+		w := NewWriter(api, nil)
+		res, err := w.Pin(ctx, "A/t1/m1", "")
+		if err != nil {
+			t.Fatalf("Pin error: %v", err)
+		}
+		if res.Name != "spaces/A/messagePins/t1.m1" {
+			t.Fatalf("res.Name = %q, want spaces/A/messagePins/t1.m1", res.Name)
+		}
+	})
+
+	t.Run("rejects invalid space or message ID segments without calling ListSpaces", func(t *testing.T) {
+		badRefs := []string{
+			"spaces/linh@example.com/messages/custom-id",
+			"spaces/Backend Team/messages/custom-id",
+			"spaces/A/messages/custom?foo=bar#x",
+			"spaces/A/messages/custom id",
+			"spaces/A /messages/t1.m1",
+			"spaces/A /messages/custom-id",
+			"linh@example.com/t1/m1",
+			"spaces/../messages/t1.m1",
+			"spaces/A/messages/..",
+			"spaces/A/messages/t1%2F..",
+			"spaces/A/messages/t1\x00",
+			"",
+			"   ",
+		}
+		for _, badRef := range badRefs {
+			api := &fakeWriteAPI{spaces: []*chatapi.Space{{Name: "spaces/A", DisplayName: "Backend Team"}}}
+			w := NewWriter(api, nil)
+			if _, err := w.Pin(ctx, badRef, ""); err == nil {
+				t.Errorf("Pin(%q) succeeded, want error", badRef)
+			}
+			if api.listSpacesCalls != 0 || len(api.createdPins) != 0 {
+				t.Fatalf("unexpected API calls for ref %q: listSpaces=%d createdPins=%d", badRef, api.listSpacesCalls, len(api.createdPins))
+			}
+		}
+	})
+
+	t.Run("propagates API error", func(t *testing.T) {
+		wantErr := os.ErrPermission
+		api := &fakeWriteAPI{createPinErr: wantErr}
+		w := NewWriter(api, nil)
+		if _, err := w.Pin(ctx, "A/t1/m1", ""); err != wantErr {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+	})
+}
+
+func TestWriterUnpin(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("accepts message references and direct pin resource names", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			ref         string
+			space       string
+			wantPinName string
+			wantMsgID   string
+		}{
+			{
+				name:        "3-segment ID",
+				ref:         "A/t1/m1",
+				wantPinName: "spaces/A/messagePins/t1.m1",
+				wantMsgID:   "A/t1/m1",
+			},
+			{
+				name:        "Chat URL",
+				ref:         "https://chat.google.com/room/A/t1/m1",
+				wantPinName: "spaces/A/messagePins/t1.m1",
+				wantMsgID:   "A/t1/m1",
+			},
+			{
+				name:        "message resource name",
+				ref:         "spaces/A/messages/t1.m1",
+				wantPinName: "spaces/A/messagePins/t1.m1",
+				wantMsgID:   "A/t1/m1",
+			},
+			{
+				name:        "non-dotted message resource name",
+				ref:         "spaces/A/messages/custom-id",
+				wantPinName: "spaces/A/messagePins/custom-id",
+				wantMsgID:   "spaces/A/messages/custom-id",
+			},
+			{
+				name:        "short ID with bare space ID",
+				ref:         "t1.m1",
+				space:       "A",
+				wantPinName: "spaces/A/messagePins/t1.m1",
+				wantMsgID:   "A/t1/m1",
+			},
+			{
+				name:        "direct pin resource name",
+				ref:         "spaces/A/messagePins/t1.m1",
+				wantPinName: "spaces/A/messagePins/t1.m1",
+				wantMsgID:   "A/t1/m1",
+			},
+			{
+				name:        "direct pin resource name with matching --space",
+				ref:         "spaces/A/messagePins/t1.m1",
+				space:       "A",
+				wantPinName: "spaces/A/messagePins/t1.m1",
+				wantMsgID:   "A/t1/m1",
+			},
+			{
+				name:        "direct non-dotted pin resource name",
+				ref:         "spaces/A/messagePins/custom-id",
+				wantPinName: "spaces/A/messagePins/custom-id",
+				wantMsgID:   "spaces/A/messages/custom-id",
+			},
+		}
+
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				api := &fakeWriteAPI{}
+				w := NewWriter(api, nil)
+				res, err := w.Unpin(ctx, c.ref, c.space)
+				if err != nil {
+					t.Fatalf("Unpin(%q, %q) error: %v", c.ref, c.space, err)
+				}
+				if api.listSpacesCalls != 0 {
+					t.Fatalf("ListSpaces must not be called, got %d", api.listSpacesCalls)
+				}
+				if len(api.deletedPins) != 1 || api.deletedPins[0] != c.wantPinName {
+					t.Fatalf("deletedPins = %v, want [%q]", api.deletedPins, c.wantPinName)
+				}
+				if res.Action != "unpinned" || res.MessageID != c.wantMsgID || res.Name != c.wantPinName {
+					t.Fatalf("res = %+v", res)
+				}
+			})
+		}
+	})
+
+	t.Run("detects --space conflict against pin resource name", func(t *testing.T) {
+		api := &fakeWriteAPI{}
+		w := NewWriter(api, nil)
+		_, err := w.Unpin(ctx, "spaces/A/messagePins/t1.m1", "B")
+		if err == nil || !strings.Contains(err.Error(), "conflicts with --space") {
+			t.Fatalf("err = %v, want conflict error", err)
+		}
+		if len(api.deletedPins) != 0 {
+			t.Fatal("DeleteMessagePin must not be called on space conflict")
+		}
+	})
+
+	t.Run("rejects display name or email in --space without calling ListSpaces", func(t *testing.T) {
+		api := &fakeWriteAPI{spaces: []*chatapi.Space{{Name: "spaces/A", DisplayName: "Backend Team"}}}
+		w := NewWriter(api, nil)
+		if _, err := w.Unpin(ctx, "spaces/A/messagePins/t1.m1", "Backend Team"); err == nil {
+			t.Fatal("expected error for display name in --space")
+		}
+		if _, err := w.Unpin(ctx, "t1.m1", "linh@example.com"); err == nil {
+			t.Fatal("expected error for email in --space")
+		}
+		if api.listSpacesCalls != 0 || len(api.deletedPins) != 0 {
+			t.Fatalf("unexpected API calls: listSpaces=%d deletedPins=%d", api.listSpacesCalls, len(api.deletedPins))
+		}
+	})
+
+	t.Run("rejects invalid space or pin/message ID segments without calling ListSpaces", func(t *testing.T) {
+		badRefs := []string{
+			"spaces/linh@example.com/messagePins/t1.m1",
+			"spaces/Backend Team/messagePins/custom-id",
+			"spaces/A/messagePins/custom?foo=bar#x",
+			"spaces/A /messagePins/t1.m1",
+			"spaces/A/messages/custom?foo=bar#x",
+			"spaces/A/messagePins/..",
+			"spaces/../messagePins/t1.m1",
+			"spaces/A/messagePins/t1%2F..",
+			"spaces/A/messagePins/t1\x1b",
+		}
+		for _, badRef := range badRefs {
+			api := &fakeWriteAPI{spaces: []*chatapi.Space{{Name: "spaces/A", DisplayName: "Backend Team"}}}
+			w := NewWriter(api, nil)
+			if _, err := w.Unpin(ctx, badRef, ""); err == nil {
+				t.Errorf("Unpin(%q) succeeded, want error", badRef)
+			}
+			if api.listSpacesCalls != 0 || len(api.deletedPins) != 0 {
+				t.Fatalf("unexpected API calls for ref %q: listSpaces=%d deletedPins=%d", badRef, api.listSpacesCalls, len(api.deletedPins))
+			}
+		}
+	})
+
+	t.Run("propagates API error", func(t *testing.T) {
+		wantErr := os.ErrNotExist
+		api := &fakeWriteAPI{deletePinErr: wantErr}
+		w := NewWriter(api, nil)
+		if _, err := w.Unpin(ctx, "A/t1/m1", ""); err != wantErr {
+			t.Fatalf("err = %v, want %v", err, wantErr)
 		}
 	})
 }

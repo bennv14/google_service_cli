@@ -94,6 +94,8 @@ var (
 	_ output.TableView = DeleteResult{}
 	_ output.TextView  = ReactionResult{}
 	_ output.TableView = ReactionResult{}
+	_ output.TextView  = PinResult{}
+	_ output.TableView = PinResult{}
 )
 
 // Text renders the result as a tree: space → thread → message → body.
@@ -406,5 +408,15 @@ func (rr ReactionResult) Text(w io.Writer) error {
 		return err
 	}
 	_, err := fmt.Fprintf(w, "Added %s reaction to %s\n", rr.Emoji, rr.MessageID)
+	return err
+}
+
+// Text renders a message pin/unpin confirmation.
+func (pr PinResult) Text(w io.Writer) error {
+	if pr.Action == "unpinned" {
+		_, err := fmt.Fprintf(w, "Unpinned message %s\n", pr.MessageID)
+		return err
+	}
+	_, err := fmt.Fprintf(w, "Pinned message %s\n", pr.MessageID)
 	return err
 }

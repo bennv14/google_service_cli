@@ -35,7 +35,7 @@ func (s *svc) Command(d *service.Deps) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "chat",
 		Short: "Read and write Google Chat messages",
-		Long: `Read, send, edit, delete, and react to Google Chat messages from the terminal.
+		Long: `Read, send, edit, delete, pin, and react to Google Chat messages from the terminal.
 
 Requires a Google Workspace account: the Chat API does not serve consumer
 (@gmail.com) accounts. The Chat API must also be enabled in the GCP project
@@ -49,6 +49,9 @@ behind your OAuth client.`,
 		mentionsCmd(d),
 		threadCmd(d),
 		messageCmd(d),
+		pinsCmd(d),
+		pinCmd(d),
+		unpinCmd(d),
 		sendCmd(d),
 		editCmd(d),
 		deleteCmd(d),

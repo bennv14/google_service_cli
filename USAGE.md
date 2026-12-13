@@ -97,13 +97,10 @@ screen:
 | Service | Scopes |
 | --- | --- |
 | Drive | `drive.readonly`, `drive.file` |
-| Chat | `chat.spaces.readonly`, `chat.messages.readonly`, `chat.messages`, `chat.users.readstate.readonly`, `directory.readonly` |
+| Chat | `chat.spaces.readonly`, `chat.spaces.pins`, `chat.messages.readonly`, `chat.messages`, `chat.users.readstate.readonly`, `directory.readonly` |
 | Sheets | `spreadsheets`, `spreadsheets.readonly` |
 
-`chat.messages` enables sending, editing, deleting, uploading attachments, and
-reacting to Chat messages. `directory.readonly` is what turns a sender's
-`users/1234…` ID into their name: the Chat API leaves `displayName` empty for
-every user when the caller authenticates as a person rather than as a Chat app.
+`chat.spaces.pins` enables listing, creating, and deleting pinned messages (`chat pins`, `chat pin`, `chat unpin`). `chat.messages` enables sending, editing, deleting, uploading attachments, and reacting to Chat messages. `directory.readonly` is what turns a sender's `users/1234…` ID into their name: the Chat API leaves `displayName` empty for every user when the caller authenticates as a person rather than as a Chat app.
 
 > **Google Chat requires a Google Workspace account.** The Chat API does not
 > serve consumer (`@gmail.com`) accounts. Drive and Sheets work with both.
@@ -503,6 +500,55 @@ Add or remove a Unicode emoji reaction on a Google Chat message.
 ```bash
 gsvc chat react AAAA9GOspFY/t-uT1uhCWAg/emH4eHFJkeY "👍"
 gsvc chat react AAAA9GOspFY/t-uT1uhCWAg/emH4eHFJkeY "👍" --remove
+```
+
+### `chat pins`
+
+List and display full pinned messages for one or more explicit space IDs (`spaces/<id>` or bare `<id>`). Space display names and DM email addresses are not accepted; use `gsvc chat spaces` to look up space IDs.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--group <mode>` | adaptive | `space`, `thread`, or `flat` |
+| `--limit <n>` | `0` | Maximum pinned messages in total (`0` = no limit) |
+| `--links` | | Print URLs on their own lines instead of embedding them |
+| `--refresh-names` | | Ignore cached display names and look them up again |
+
+```bash
+# List pinned messages in a single space
+gsvc chat pins AAAA9GOspFY
+
+# List pinned messages across multiple spaces as JSON
+gsvc chat pins spaces/AAAA9GOspFY BBBB1234xyz -o json
+
+# Flat timeline capped to the 10 newest pinned messages
+gsvc chat pins AAAA9GOspFY BBBB1234xyz --group flat --limit 10
+```
+
+### `chat pin`
+
+Pin an existing Google Chat message in its space. Accepts a 3-segment ID (`spaceId/threadId/messageId`), Chat web URL, canonical message resource name, or short ID paired with `--space <spaceId>`.
+
+| Flag | Description |
+| --- | --- |
+| `--space <spaceId>` | Space ID (`spaces/<id>` or bare `<id>`) if passing a shortened message ID |
+
+```bash
+gsvc chat pin AAAA9GOspFY/t-uT1uhCWAg/emH4eHFJkeY
+gsvc chat pin t-uT1uhCWAg.emH4eHFJkeY --space AAAA9GOspFY
+gsvc chat pin AAAA9GOspFY/t-uT1uhCWAg/emH4eHFJkeY -o json
+```
+
+### `chat unpin`
+
+Remove a pin from a Google Chat message. Accepts every message reference format supported by `chat pin`, plus a pin resource name (`spaces/<spaceId>/messagePins/<messageId>`).
+
+| Flag | Description |
+| --- | --- |
+| `--space <spaceId>` | Space ID (`spaces/<id>` or bare `<id>`) if passing a shortened message ID |
+
+```bash
+gsvc chat unpin AAAA9GOspFY/t-uT1uhCWAg/emH4eHFJkeY
+gsvc chat unpin spaces/AAAA9GOspFY/messagePins/t-uT1uhCWAg.emH4eHFJkeY
 ```
 
 ## Sheets commands

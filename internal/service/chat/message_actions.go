@@ -31,6 +31,8 @@ type WriteAPI interface {
 	CreateReaction(ctx context.Context, parent, unicode string) (*chatapi.Reaction, error)
 	ListReactions(ctx context.Context, parent, filter string) ([]*chatapi.Reaction, error)
 	DeleteReaction(ctx context.Context, name string) error
+	CreateMessagePin(ctx context.Context, parent, messageName string) (*chatapi.MessagePin, error)
+	DeleteMessagePin(ctx context.Context, name string) error
 }
 
 var _ WriteAPI = (*Client)(nil)
@@ -225,6 +227,127 @@ func (w *Writer) React(ctx context.Context, msgRef, emoji string, opt ReactOpts)
 		MessageID: msgID,
 		Name:      match.Name,
 	}, nil
+}
+
+// Pin pins an existing Google Chat message in its space.
+func (w *Writer) Pin(ctx context.Context, msgRef, spaceID string) (PinResult, error) {
+	msgName, err := resolvePinMessageName(msgRef, spaceID)
+	if err != nil {
+		return PinResult{}, err
+	}
+	spaceName, ok := spaceFromMessageName(msgName)
+	if !ok {
+		return PinResult{}, fmt.Errorf("cannot determine space for message %s", msgName)
+	}
+	created, err := w.api.CreateMessagePin(ctx, spaceName, msgName)
+	if err != nil {
+		return PinResult{}, err
+	}
+	var pinName string
+	if created != nil {
+		pinName = created.Name
+	}
+	if pinName == "" {
+		pinName, _ = pinNameFromMessage(msgName)
+	}
+	return PinResult{
+		Action:    "pinned",
+		MessageID: formatMessageID(msgName),
+		Name:      pinName,
+	}, nil
+}
+
+// Unpin removes a pin from a Google Chat message. ref may be any message
+// reference accepted by Pin or a pin resource name
+// ("spaces/{sid}/messagePins/{mid}").
+func (w *Writer) Unpin(ctx context.Context, ref, spaceID string) (PinResult, error) {
+	msgName, pinName, err := resolveUnpinTarget(ref, spaceID)
+	if err != nil {
+		return PinResult{}, err
+	}
+	if err := w.api.DeleteMessagePin(ctx, pinName); err != nil {
+		return PinResult{}, err
+	}
+	return PinResult{
+		Action:    "unpinned",
+		MessageID: formatMessageID(msgName),
+		Name:      pinName,
+	}, nil
+}
+
+// resolvePinMessageName validates spaceID strictly via qualifySpaceID (never
+// calling ListSpaces or FindDirectMessage), resolves msgRef into a canonical
+// message resource name (supporting non-dotted client-assigned IDs), and checks
+// for any conflict between the message's space and --space.
+func resolvePinMessageName(msgRef, spaceID string) (string, error) {
+	var normalizedSpace string
+	if spaceID != "" {
+		s, err := qualifySpaceID(spaceID)
+		if err != nil {
+			return "", err
+		}
+		normalizedSpace = s
+	}
+
+	msgName, err := qualifyMessage(msgRef, normalizedSpace)
+	if err != nil {
+		// Allow canonical message resource names whose final segment does not
+		// use {tid}.{mid} (e.g. client-assigned IDs).
+		trimmed := strings.TrimSpace(msgRef)
+		parts := strings.Split(trimmed, "/")
+		if len(parts) == 4 && parts[0] == "spaces" && parts[1] != "" && parts[2] == "messages" && parts[3] != "" {
+			msgName = trimmed
+		} else {
+			return "", err
+		}
+	}
+
+	parts := strings.Split(msgName, "/")
+	if len(parts) != 4 || parts[0] != "spaces" || parts[2] != "messages" || !isValidSpaceIDSegment(parts[1]) || !isValidSpaceIDSegment(parts[3]) {
+		return "", fmt.Errorf("invalid message ID %q", msgRef)
+	}
+	msgSpace := "spaces/" + parts[1]
+	if normalizedSpace != "" && msgSpace != normalizedSpace {
+		return "", fmt.Errorf("message target space %s conflicts with --space %s", msgSpace, normalizedSpace)
+	}
+	return msgName, nil
+}
+
+// resolveUnpinTarget resolves either a pin resource name
+// ("spaces/{sid}/messagePins/{mid}") or any message reference supported by
+// resolvePinMessageName into (msgName, pinName).
+func resolveUnpinTarget(ref, spaceID string) (msgName, pinName string, err error) {
+	trimmed := strings.TrimSpace(ref)
+	if m, ok := messageNameFromPin(trimmed); ok {
+		sid, mid, _ := splitPinName(trimmed)
+		if !isValidSpaceIDSegment(sid) {
+			return "", "", fmt.Errorf("invalid space ID %q in pin %q", sid, ref)
+		}
+		if !isValidSpaceIDSegment(mid) {
+			return "", "", fmt.Errorf("invalid pin ID %q", ref)
+		}
+		if spaceID != "" {
+			normalizedSpace, err := qualifySpaceID(spaceID)
+			if err != nil {
+				return "", "", err
+			}
+			pinSpace := "spaces/" + sid
+			if pinSpace != normalizedSpace {
+				return "", "", fmt.Errorf("pin target space %s conflicts with --space %s", pinSpace, normalizedSpace)
+			}
+		}
+		return m, trimmed, nil
+	}
+
+	msgName, err = resolvePinMessageName(ref, spaceID)
+	if err != nil {
+		return "", "", err
+	}
+	pinName, ok := pinNameFromMessage(msgName)
+	if !ok {
+		return "", "", fmt.Errorf("cannot derive pin resource name for message %s", msgName)
+	}
+	return msgName, pinName, nil
 }
 
 func (w *Writer) resolveSendTarget(ctx context.Context, opt SendOpts) (spaceName, threadName, replyOption string, err error) {
