@@ -819,6 +819,8 @@ func TestWriterPin(t *testing.T) {
 			"spaces/Backend Team/messages/custom-id",
 			"spaces/A/messages/custom?foo=bar#x",
 			"spaces/A/messages/custom id",
+			"spaces/A /messages/t1.m1",
+			"spaces/A /messages/custom-id",
 			"linh@example.com/t1/m1",
 			"",
 			"   ",
@@ -960,6 +962,7 @@ func TestWriterUnpin(t *testing.T) {
 			"spaces/linh@example.com/messagePins/t1.m1",
 			"spaces/Backend Team/messagePins/custom-id",
 			"spaces/A/messagePins/custom?foo=bar#x",
+			"spaces/A /messagePins/t1.m1",
 			"spaces/A/messages/custom?foo=bar#x",
 		}
 		for _, badRef := range badRefs {

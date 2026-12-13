@@ -302,16 +302,11 @@ func resolvePinMessageName(msgRef, spaceID string) (string, error) {
 		}
 	}
 
-	msgSpace, ok := spaceFromMessageName(msgName)
-	if !ok {
-		return "", fmt.Errorf("cannot determine space for message %s", msgName)
-	}
-	if _, err := qualifySpaceID(msgSpace); err != nil {
-		return "", err
-	}
-	if parts := strings.Split(msgName, "/"); len(parts) != 4 || !isValidSpaceIDSegment(parts[3]) {
+	parts := strings.Split(msgName, "/")
+	if len(parts) != 4 || parts[0] != "spaces" || parts[2] != "messages" || !isValidSpaceIDSegment(parts[1]) || !isValidSpaceIDSegment(parts[3]) {
 		return "", fmt.Errorf("invalid message ID %q", msgRef)
 	}
+	msgSpace := "spaces/" + parts[1]
 	if normalizedSpace != "" && msgSpace != normalizedSpace {
 		return "", fmt.Errorf("message target space %s conflicts with --space %s", msgSpace, normalizedSpace)
 	}
@@ -325,9 +320,8 @@ func resolveUnpinTarget(ref, spaceID string) (msgName, pinName string, err error
 	trimmed := strings.TrimSpace(ref)
 	if m, ok := messageNameFromPin(trimmed); ok {
 		sid, mid, _ := splitPinName(trimmed)
-		pinSpace, err := qualifySpaceID("spaces/" + sid)
-		if err != nil {
-			return "", "", err
+		if !isValidSpaceIDSegment(sid) {
+			return "", "", fmt.Errorf("invalid space ID %q in pin %q", sid, ref)
 		}
 		if !isValidSpaceIDSegment(mid) {
 			return "", "", fmt.Errorf("invalid pin ID %q", ref)
@@ -337,6 +331,7 @@ func resolveUnpinTarget(ref, spaceID string) (msgName, pinName string, err error
 			if err != nil {
 				return "", "", err
 			}
+			pinSpace := "spaces/" + sid
 			if pinSpace != normalizedSpace {
 				return "", "", fmt.Errorf("pin target space %s conflicts with --space %s", pinSpace, normalizedSpace)
 			}
