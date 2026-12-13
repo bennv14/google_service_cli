@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"unicode"
 )
 
 const chatBaseURL = "https://chat.google.com"
@@ -200,3 +201,68 @@ func qualifyMessage(ref, spaceFlag string) (string, error) {
 	return "", fmt.Errorf("invalid message ID %q: expected format spaceId/threadId/messageId, URL, spaces/{spaceId}/messages/{threadId}.{messageId}, or threadId.messageId with --space", ref)
 }
 
+
+// qualifySpaceID validates and normalizes an explicit space ID reference into
+// "spaces/{id}". It accepts either "spaces/{id}" or a bare "{id}" and rejects
+// empty values, whitespace, emails, URLs, query/fragment delimiters, and
+// multi-segment paths.
+func qualifySpaceID(ref string) (string, error) {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		return "", fmt.Errorf("invalid space ID %q: expected \"spaces/<id>\" or a bare space ID", ref)
+	}
+	sid := trimmed
+	if strings.HasPrefix(trimmed, "spaces/") {
+		s, ok := splitSpaceName(trimmed)
+		if !ok {
+			return "", fmt.Errorf("invalid space ID %q: expected \"spaces/<id>\" or a bare space ID", ref)
+		}
+		sid = s
+	}
+	if !isValidSpaceIDSegment(sid) {
+		return "", fmt.Errorf("invalid space ID %q: expected \"spaces/<id>\" or a bare space ID", ref)
+	}
+	return "spaces/" + sid, nil
+}
+
+func isValidSpaceIDSegment(s string) bool {
+	if s == "" || strings.ContainsAny(s, "/@?#:\\") {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// splitPinName splits "spaces/{sid}/messagePins/{mid}".
+func splitPinName(name string) (sid, mid string, ok bool) {
+	parts := strings.Split(name, "/")
+	if len(parts) != 4 || parts[0] != "spaces" || parts[2] != "messagePins" || parts[1] == "" || parts[3] == "" {
+		return "", "", false
+	}
+	return parts[1], parts[3], true
+}
+
+// pinNameFromMessage converts "spaces/{sid}/messages/{mid}" into
+// "spaces/{sid}/messagePins/{mid}". Works for both "{tid}.{mid}" and non-dotted
+// client-assigned message IDs.
+func pinNameFromMessage(msgName string) (string, bool) {
+	parts := strings.Split(msgName, "/")
+	if len(parts) != 4 || parts[0] != "spaces" || parts[1] == "" || parts[2] != "messages" || parts[3] == "" {
+		return "", false
+	}
+	return "spaces/" + parts[1] + "/messagePins/" + parts[3], true
+}
+
+// messageNameFromPin converts "spaces/{sid}/messagePins/{mid}" into
+// "spaces/{sid}/messages/{mid}".
+func messageNameFromPin(pinName string) (string, bool) {
+	sid, mid, ok := splitPinName(pinName)
+	if !ok {
+		return "", false
+	}
+	return "spaces/" + sid + "/messages/" + mid, true
+}

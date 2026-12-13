@@ -209,3 +209,116 @@ func TestQualifyMessage(t *testing.T) {
 	}
 }
 
+func TestQualifySpaceID(t *testing.T) {
+	cases := []struct {
+		name      string
+		in        string
+		want      string
+		wantError bool
+	}{
+		{name: "full resource name", in: "spaces/AAAA9GOspFY", want: "spaces/AAAA9GOspFY"},
+		{name: "bare space ID", in: "AAAA9GOspFY", want: "spaces/AAAA9GOspFY"},
+		{name: "trimmed bare ID", in: "  AAQAlS_sfCg  ", want: "spaces/AAQAlS_sfCg"},
+		{name: "trimmed full resource name", in: "\tspaces/AAQAlS_sfCg\n", want: "spaces/AAQAlS_sfCg"},
+		{name: "empty", in: "", wantError: true},
+		{name: "whitespace only", in: "   ", wantError: true},
+		{name: "bare spaces prefix", in: "spaces/", wantError: true},
+		{name: "display name with space", in: "Backend Team", wantError: true},
+		{name: "spaces prefix with internal whitespace", in: "spaces/Backend Team", wantError: true},
+		{name: "DM email", in: "linh@example.com", wantError: true},
+		{name: "spaces prefix with email", in: "spaces/linh@example.com", wantError: true},
+		{name: "https URL", in: "https://chat.google.com/room/AAAA9GOspFY", wantError: true},
+		{name: "http URL", in: "http://chat.google.com/room/AAAA9GOspFY", wantError: true},
+		{name: "extra slash under spaces", in: "spaces/AAAA/messages/t1.m1", wantError: true},
+		{name: "extra slash in bare ID", in: "AAAA/BBBB", wantError: true},
+		{name: "query string character", in: "AAAA?foo=1", wantError: true},
+		{name: "fragment character", in: "AAAA#top", wantError: true},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := qualifySpaceID(c.in)
+			if c.wantError {
+				if err == nil {
+					t.Fatalf("qualifySpaceID(%q) = %q, want error", c.in, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("qualifySpaceID(%q) unexpected error: %v", c.in, err)
+			}
+			if got != c.want {
+				t.Fatalf("qualifySpaceID(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+func TestPinResourceNameHelpers(t *testing.T) {
+	t.Run("splitPinName", func(t *testing.T) {
+		cases := []struct {
+			in       string
+			sid, mid string
+			ok       bool
+		}{
+			{"spaces/AAAA/messagePins/t1.m1", "AAAA", "t1.m1", true},
+			{"spaces/AAAA/messagePins/client-custom-id", "AAAA", "client-custom-id", true},
+			{"spaces/AAAA/messages/t1.m1", "", "", false},
+			{"spaces/AAAA/messagePins/", "", "", false},
+			{"spaces//messagePins/t1.m1", "", "", false},
+			{"spaces/AAAA/messagePins/t1/m1", "", "", false},
+			{"", "", "", false},
+		}
+		for _, c := range cases {
+			sid, mid, ok := splitPinName(c.in)
+			if sid != c.sid || mid != c.mid || ok != c.ok {
+				t.Errorf("splitPinName(%q) = (%q,%q,%v), want (%q,%q,%v)",
+					c.in, sid, mid, ok, c.sid, c.mid, c.ok)
+			}
+		}
+	})
+
+	t.Run("pinNameFromMessage", func(t *testing.T) {
+		cases := []struct {
+			in   string
+			want string
+			ok   bool
+		}{
+			{"spaces/AAAA/messages/t1.m1", "spaces/AAAA/messagePins/t1.m1", true},
+			{"spaces/AAAA/messages/client-id", "spaces/AAAA/messagePins/client-id", true},
+			{"spaces/AAAA/threads/t1", "", false},
+			{"spaces/AAAA/messages/", "", false},
+			{"spaces//messages/t1.m1", "", false},
+			{"AAAA/t1/m1", "", false},
+			{"", "", false},
+		}
+		for _, c := range cases {
+			got, ok := pinNameFromMessage(c.in)
+			if got != c.want || ok != c.ok {
+				t.Errorf("pinNameFromMessage(%q) = (%q,%v), want (%q,%v)", c.in, got, ok, c.want, c.ok)
+			}
+		}
+	})
+
+	t.Run("messageNameFromPin", func(t *testing.T) {
+		cases := []struct {
+			in   string
+			want string
+			ok   bool
+		}{
+			{"spaces/AAAA/messagePins/t1.m1", "spaces/AAAA/messages/t1.m1", true},
+			{"spaces/AAAA/messagePins/client-id", "spaces/AAAA/messages/client-id", true},
+			{"spaces/AAAA/messages/t1.m1", "", false},
+			{"spaces/AAAA/messagePins/", "", false},
+			{"", "", false},
+		}
+		for _, c := range cases {
+			got, ok := messageNameFromPin(c.in)
+			if got != c.want || ok != c.ok {
+				t.Errorf("messageNameFromPin(%q) = (%q,%v), want (%q,%v)", c.in, got, ok, c.want, c.ok)
+			}
+		}
+	})
+}
+
+
