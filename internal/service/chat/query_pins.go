@@ -53,6 +53,9 @@ func (e *Engine) Pins(ctx context.Context, q PinsQuery) (Result, error) {
 	}
 
 	fetched := e.fetchSpacesAndPins(ctx, spaceNames)
+	if ctx.Err() != nil {
+		return Result{}, ctx.Err()
+	}
 
 	healthy := make([]pinSpaceFetch, 0, len(fetched))
 	var spaceErrs []SpaceError
@@ -102,7 +105,10 @@ func (e *Engine) Pins(ctx context.Context, q PinsQuery) (Result, error) {
 
 	if len(refs) > 0 {
 		rawMsgs, failures := e.hydratePinnedMessages(ctx, refs)
-		if failures > 0 && ctx.Err() == nil {
+		if ctx.Err() != nil {
+			return Result{}, ctx.Err()
+		}
+		if failures > 0 {
 			e.warn(plural(failures, "pinned message", "pinned messages") + ": could not be read")
 		}
 		for i, m := range rawMsgs {

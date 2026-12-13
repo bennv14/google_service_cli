@@ -387,3 +387,69 @@ func TestPinsThreadTitleFetchAndSkipThreadTitles(t *testing.T) {
 		}
 	})
 }
+
+func TestPinsContextCancellationReturnsError(t *testing.T) {
+	t.Run("cancelled during fetchSpacesAndPins after one space succeeds", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		api := &fakeAPI{
+			t: t,
+			getSpace: func(name string) (*chatapi.Space, error) {
+				if name == "spaces/B" {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				return &chatapi.Space{Name: name, DisplayName: "Alpha", SpaceType: "SPACE", SpaceThreadingState: "THREADED_MESSAGES"}, nil
+			},
+			listPins: func(parent string) ([]*chatapi.MessagePin, error) {
+				if parent == "spaces/A" {
+					cancel()
+					return []*chatapi.MessagePin{
+						{Name: "spaces/A/messagePins/t1.t1", Message: "spaces/A/messages/t1.t1"},
+					}, nil
+				}
+				return nil, ctx.Err()
+			},
+		}
+
+		_, err := NewEngine(api, nullDirectory{}).Pins(ctx, PinsQuery{Spaces: []string{"A", "B"}})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if got := api.getMessageCalls(); got != 0 {
+			t.Fatalf("expected no GetMessage calls after fetchSpacesAndPins cancellation, got %d", got)
+		}
+	})
+
+	t.Run("cancelled during hydratePinnedMessages", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		api := &fakeAPI{
+			t: t,
+			getSpace: func(name string) (*chatapi.Space, error) {
+				return &chatapi.Space{Name: name, DisplayName: "Alpha", SpaceType: "SPACE", SpaceThreadingState: "THREADED_MESSAGES"}, nil
+			},
+			listPins: func(string) ([]*chatapi.MessagePin, error) {
+				return []*chatapi.MessagePin{
+					{Name: "spaces/A/messagePins/t1.t1", Message: "spaces/A/messages/t1.t1"},
+					{Name: "spaces/A/messagePins/t2.t2", Message: "spaces/A/messages/t2.t2"},
+				}, nil
+			},
+			getMessage: func(name string) (*chatapi.Message, error) {
+				if name == "spaces/A/messages/t1.t1" {
+					cancel()
+					return rawMsg(name, "spaces/A/threads/t1", "users/1", "Linh", "first", "2026-07-25T09:00:00Z"), nil
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+
+		_, err := NewEngine(api, nullDirectory{}).Pins(ctx, PinsQuery{Spaces: []string{"A"}})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
+}
