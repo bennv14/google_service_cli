@@ -813,6 +813,28 @@ func TestWriterPin(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects invalid space or message ID segments without calling ListSpaces", func(t *testing.T) {
+		badRefs := []string{
+			"spaces/linh@example.com/messages/custom-id",
+			"spaces/Backend Team/messages/custom-id",
+			"spaces/A/messages/custom?foo=bar#x",
+			"spaces/A/messages/custom id",
+			"linh@example.com/t1/m1",
+			"",
+			"   ",
+		}
+		for _, badRef := range badRefs {
+			api := &fakeWriteAPI{spaces: []*chatapi.Space{{Name: "spaces/A", DisplayName: "Backend Team"}}}
+			w := NewWriter(api, nil)
+			if _, err := w.Pin(ctx, badRef, ""); err == nil {
+				t.Errorf("Pin(%q) succeeded, want error", badRef)
+			}
+			if api.listSpacesCalls != 0 || len(api.createdPins) != 0 {
+				t.Fatalf("unexpected API calls for ref %q: listSpaces=%d createdPins=%d", badRef, api.listSpacesCalls, len(api.createdPins))
+			}
+		}
+	})
+
 	t.Run("propagates API error", func(t *testing.T) {
 		wantErr := os.ErrPermission
 		api := &fakeWriteAPI{createPinErr: wantErr}
@@ -930,6 +952,25 @@ func TestWriterUnpin(t *testing.T) {
 		}
 		if api.listSpacesCalls != 0 || len(api.deletedPins) != 0 {
 			t.Fatalf("unexpected API calls: listSpaces=%d deletedPins=%d", api.listSpacesCalls, len(api.deletedPins))
+		}
+	})
+
+	t.Run("rejects invalid space or pin/message ID segments without calling ListSpaces", func(t *testing.T) {
+		badRefs := []string{
+			"spaces/linh@example.com/messagePins/t1.m1",
+			"spaces/Backend Team/messagePins/custom-id",
+			"spaces/A/messagePins/custom?foo=bar#x",
+			"spaces/A/messages/custom?foo=bar#x",
+		}
+		for _, badRef := range badRefs {
+			api := &fakeWriteAPI{spaces: []*chatapi.Space{{Name: "spaces/A", DisplayName: "Backend Team"}}}
+			w := NewWriter(api, nil)
+			if _, err := w.Unpin(ctx, badRef, ""); err == nil {
+				t.Errorf("Unpin(%q) succeeded, want error", badRef)
+			}
+			if api.listSpacesCalls != 0 || len(api.deletedPins) != 0 {
+				t.Fatalf("unexpected API calls for ref %q: listSpaces=%d deletedPins=%d", badRef, api.listSpacesCalls, len(api.deletedPins))
+			}
 		}
 	})
 
