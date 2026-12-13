@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.2.0] - 2026-12-13
+
+### Added
+
+- **Google Chat pinned messages (`gsvc chat`)**:
+  - `chat pins <spaceId> [spaceId...]` (`--group`, `--limit`, `--links`,
+    `--refresh-names`) — list and display full pinned messages for one or more
+    explicit space IDs (`spaces/<id>` or bare `<id>`), with `text`, `table`,
+    and `json` output support.
+  - `chat pin <messageId|URL>` (`--space`) — pin an existing message in its
+    space using a 3-segment ID, Chat web URL, canonical resource name, or short
+    ID paired with `--space`.
+  - `chat unpin <messageId|URL|pinName>` (`--space`) — remove a pin using any
+    `chat pin` reference format or a pin resource name
+    (`spaces/<spaceId>/messagePins/<messageId>`).
+- **Documentation**: updated `USAGE.md` with the `chat.spaces.pins` scope and
+  usage details for `chat pins`, `chat pin`, and `chat unpin`.
+
+### Changed
+
+- **OAuth scopes**: `gsvc auth login` now also requests `chat.spaces.pins`.
+  **Existing users must run `gsvc auth login` again** to use `chat pins`,
+  `chat pin`, or `chat unpin`; existing commands continue to work with current
+  tokens.
+- **Go toolchain & dependencies**: upgraded `go.mod` to Go 1.27.4 (source
+  builds now require Go 1.27+), updated `golang.org/x/oauth2` (`v0.38.0`) and
+  `google.golang.org/api` (`v0.317.0`), and modernized the codebase with Go
+  1.27 idioms.
+
 ## [v3.1.1] - 2026-11-26
 
 ### Changed
@@ -265,7 +294,8 @@ First release.
 - Global flags: `--profile`, `--output`/`-o`, `--verbose`.
 - Build-time version injection surfaced by `gsvc version`.
 
-[Unreleased]: https://github.com/bennv14/google_service_cli/compare/v3.1.1...HEAD
+[Unreleased]: https://github.com/bennv14/google_service_cli/compare/v3.2.0...HEAD
+[v3.2.0]: https://github.com/bennv14/google_service_cli/compare/v3.1.1...v3.2.0
 [v3.1.1]: https://github.com/bennv14/google_service_cli/compare/v3.1.0...v3.1.1
 [v3.1.0]: https://github.com/bennv14/google_service_cli/compare/v3.0.1...v3.1.0
 [v3.0.1]: https://github.com/bennv14/google_service_cli/compare/v2.0.5...v3.0.1
