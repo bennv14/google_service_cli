@@ -19,6 +19,7 @@ type fakeAPI struct {
 	getSpace   func(name string) (*chatapi.Space, error)
 	findDM     func(userRef string) (*chatapi.Space, error)
 	messages   func(parent string, o ListOpts) ([]*chatapi.Message, error)
+	listPins   func(parent string) ([]*chatapi.MessagePin, error)
 	latest     func(parent string, n int) ([]*chatapi.Message, error)
 	readState  func(spaceName string) (string, time.Time, error)
 	getMessage func(name string) (*chatapi.Message, error)
@@ -72,6 +73,13 @@ func (f *fakeAPI) ListMessages(_ context.Context, parent string, o ListOpts) ([]
 		kept = kept[len(kept)-o.Limit:]
 	}
 	return kept, nil
+}
+
+func (f *fakeAPI) ListMessagePins(_ context.Context, parent string) ([]*chatapi.MessagePin, error) {
+	if f.listPins == nil {
+		f.t.Fatalf("unexpected ListMessagePins(%q)", parent)
+	}
+	return f.listPins(parent)
 }
 
 func (f *fakeAPI) LatestMessages(_ context.Context, parent string, n int) ([]*chatapi.Message, error) {
