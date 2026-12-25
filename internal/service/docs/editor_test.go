@@ -287,3 +287,244 @@ func TestRunEditFlagValidationAndRunnerEdgeCases(t *testing.T) {
 		t.Fatal("expected error for empty editor command parts")
 	}
 }
+
+func TestRunEditRecoveryCommandPreservesURLTabAndSectionFlags(t *testing.T) {
+	docMultiTab := map[string]any{
+		"documentId": "doc-e2",
+		"title":      "Multi Tab Doc",
+		"revisionId": "rev-10",
+		"tabs": []map[string]any{
+			{
+				"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+				"documentTab": map[string]any{
+					"body": map[string]any{
+						"content": []map[string]any{
+							{
+								"startIndex": 1, "endIndex": 7,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "NORMAL_TEXT"},
+									"elements":       []map[string]any{{"textRun": map[string]any{"content": "First\n"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+			{
+				"tabProperties": map[string]any{"tabId": "t.2", "title": "Second"},
+				"documentTab": map[string]any{
+					"body": map[string]any{
+						"content": []map[string]any{
+							{
+								"startIndex": 1, "endIndex": 8,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1"},
+									"elements":       []map[string]any{{"textRun": map[string]any{"content": "Notes\n"}}},
+								},
+							},
+							{
+								"startIndex": 8, "endIndex": 15,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "NORMAL_TEXT"},
+									"elements":       []map[string]any{{"textRun": map[string]any{"content": "Note 1\n"}}},
+								},
+							},
+							{
+								"startIndex": 15, "endIndex": 22,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1"},
+									"elements":       []map[string]any{{"textRun": map[string]any{"content": "Notes\n"}}},
+								},
+							},
+							{
+								"startIndex": 22, "endIndex": 29,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "NORMAL_TEXT"},
+									"elements":       []map[string]any{{"textRun": map[string]any{"content": "Note 2\n"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/documents/doc-e2":
+			_ = json.NewEncoder(w).Encode(docMultiTab)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, ":batchUpdate"):
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":400,"message":"Invalid requiredRevisionId"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := testClient(t, srv)
+	ctx := context.Background()
+	fakeEnv := func(k string) string {
+		if k == "EDITOR" {
+			return "fake-ed"
+		}
+		return ""
+	}
+
+	// 1. Section edit via URL ?tab=t.2 with --index and --include-heading preserves all flags in recovery cmd.
+	var stderr bytes.Buffer
+	runner := &fakeEditorRunner{fn: func(_ []string, p string) error {
+		return os.WriteFile(p, []byte("# Notes\n\nEdited\n"), 0o600)
+	}}
+	_, err := RunEdit(ctx, cl, EditOpts{
+		DocID:          "doc-e2",
+		URLTabID:       "t.2",
+		SectionQuery:   "Notes",
+		SectionIndex:   2,
+		IncludeHeading: true,
+		Runner:         runner,
+		Getenv:         fakeEnv,
+		Stderr:         &stderr,
+	})
+	if err == nil {
+		t.Fatal("expected push failure error")
+	}
+	defer os.Remove(runner.lastPath)
+	out := stderr.String()
+	wantSection := `Recover with: gsvc docs section replace doc-e2 "Notes" -f ` + runner.lastPath + ` --index 2 --include-heading --tab "t.2"`
+	if !strings.Contains(out, wantSection) {
+		t.Fatalf("section recovery command mismatch:\ngot:  %q\nwant: %q", out, wantSection)
+	}
+
+	// 2. Full-tab edit via URL ?tab=t.2 includes --tab "t.2" in recovery cmd.
+	stderr.Reset()
+	runner = &fakeEditorRunner{fn: func(_ []string, p string) error {
+		return os.WriteFile(p, []byte("Full edit\n"), 0o600)
+	}}
+	_, err = RunEdit(ctx, cl, EditOpts{
+		DocID:    "doc-e2",
+		URLTabID: "t.2",
+		Runner:   runner,
+		Getenv:   fakeEnv,
+		Stderr:   &stderr,
+	})
+	if err == nil {
+		t.Fatal("expected push failure error")
+	}
+	defer os.Remove(runner.lastPath)
+	out = stderr.String()
+	wantFull := `Recover with: gsvc docs update doc-e2 -f ` + runner.lastPath + ` --tab "t.2"`
+	if !strings.Contains(out, wantFull) {
+		t.Fatalf("full-tab recovery command mismatch:\ngot:  %q\nwant: %q", out, wantFull)
+	}
+
+	// 3. Explicit TabFlag takes precedence over URLTabID in recovery cmd.
+	stderr.Reset()
+	runner = &fakeEditorRunner{fn: func(_ []string, p string) error {
+		return os.WriteFile(p, []byte("Override tab\n"), 0o600)
+	}}
+	_, err = RunEdit(ctx, cl, EditOpts{
+		DocID:    "doc-e2",
+		TabFlag:  "Main",
+		URLTabID: "t.2",
+		Runner:   runner,
+		Getenv:   fakeEnv,
+		Stderr:   &stderr,
+	})
+	if err == nil {
+		t.Fatal("expected push failure error")
+	}
+	defer os.Remove(runner.lastPath)
+	out = stderr.String()
+	if !strings.Contains(out, `--tab "Main"`) || strings.Contains(out, `--tab "t.2"`) {
+		t.Fatalf("expected TabFlag to take precedence over URLTabID, got %q", out)
+	}
+}
+
+func TestRunEditDefaultRunnerRoutesStdoutToStderr(t *testing.T) {
+	// Verify defaultEditorRunner fallback when opts.Stderr is nil uses os.Stderr (not os.Stdout or io.Discard).
+	nilRunner, ok := defaultEditorRunner(nil).(*execEditorRunner)
+	if !ok {
+		t.Fatal("expected *execEditorRunner from defaultEditorRunner(nil)")
+	}
+	if nilRunner.stdout != os.Stderr || nilRunner.stderr != os.Stderr {
+		t.Fatalf("defaultEditorRunner(nil) streams = (%v, %v), want (os.Stderr, os.Stderr)", nilRunner.stdout, nilRunner.stderr)
+	}
+
+	// Verify RunEdit with Runner == nil routes editor stdout to opts.Stderr and leaves os.Stdout clean.
+	doc := map[string]any{
+		"documentId": "doc-e3",
+		"title":      "Stream Doc",
+		"revisionId": "rev-1",
+		"tabs": []map[string]any{
+			{
+				"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+				"documentTab": map[string]any{
+					"body": map[string]any{
+						"content": []map[string]any{
+							{
+								"startIndex": 1, "endIndex": 7,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "NORMAL_TEXT"},
+									"elements":       []map[string]any{{"textRun": map[string]any{"content": "Hello\n"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/documents/doc-e3" {
+			_ = json.NewEncoder(w).Encode(doc)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	origStdout := os.Stdout
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = pw
+	defer func() {
+		os.Stdout = origStdout
+		_ = pr.Close()
+	}()
+
+	var stderr bytes.Buffer
+	res, runErr := RunEdit(context.Background(), testClient(t, srv), EditOpts{
+		DocID:  "doc-e3",
+		Stderr: &stderr,
+		Getenv: func(k string) string {
+			if k == "EDITOR" {
+				return `sh -c 'printf from-editor-stdout' _`
+			}
+			return ""
+		},
+	})
+
+	_ = pw.Close()
+	var stdoutBuf bytes.Buffer
+	_, _ = stdoutBuf.ReadFrom(pr)
+	os.Stdout = origStdout
+
+	if runErr != nil {
+		t.Fatalf("RunEdit error: %v", runErr)
+	}
+	if res.Action != "unchanged" {
+		t.Fatalf("expected unchanged action, got %+v", res)
+	}
+	if stdoutBuf.Len() != 0 {
+		t.Fatalf("expected os.Stdout to remain empty, got %q", stdoutBuf.String())
+	}
+	if !strings.Contains(stderr.String(), "from-editor-stdout") {
+		t.Fatalf("expected editor stdout on opts.Stderr, got %q", stderr.String())
+	}
+}

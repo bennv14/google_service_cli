@@ -189,6 +189,14 @@ type EditOpts struct {
 	Stderr         io.Writer
 }
 
+func defaultEditorRunner(stderr io.Writer) EditorRunner {
+	out := stderr
+	if out == nil {
+		out = os.Stderr
+	}
+	return NewExecEditorRunner(os.Stdin, out, out)
+}
+
 // RunEdit executes the full pull -> edit -> diff/push -> cleanup/recover lifecycle.
 func RunEdit(ctx context.Context, cl *Client, opts EditOpts) (*WriteResult, error) {
 	if opts.SectionQuery == "" && opts.IncludeHeading {
@@ -197,12 +205,12 @@ func RunEdit(ctx context.Context, cl *Client, opts EditOpts) (*WriteResult, erro
 	if opts.SectionQuery == "" && opts.SectionIndex > 0 {
 		return nil, errors.New("--index requires --section")
 	}
-	if opts.Stderr == nil {
-		opts.Stderr = io.Discard
-	}
 	runner := opts.Runner
 	if runner == nil {
-		runner = NewExecEditorRunner(os.Stdin, os.Stdout, opts.Stderr)
+		runner = defaultEditorRunner(opts.Stderr)
+	}
+	if opts.Stderr == nil {
+		opts.Stderr = io.Discard
 	}
 
 	doc, err := cl.GetDocument(ctx, opts.DocID)
@@ -325,6 +333,10 @@ func RunEdit(ctx context.Context, cl *Client, opts EditOpts) (*WriteResult, erro
 	if err != nil {
 		// Preserve tmpPath so the user's edits are never lost.
 		fmt.Fprintf(opts.Stderr, "Edit preserved locally at: %s\n", tmpPath)
+		effectiveTab := opts.TabFlag
+		if effectiveTab == "" {
+			effectiveTab = opts.URLTabID
+		}
 		if opts.SectionQuery != "" {
 			extra := ""
 			if opts.SectionIndex > 0 {
@@ -333,14 +345,14 @@ func RunEdit(ctx context.Context, cl *Client, opts EditOpts) (*WriteResult, erro
 			if opts.IncludeHeading {
 				extra += " --include-heading"
 			}
-			if opts.TabFlag != "" {
-				extra += fmt.Sprintf(" --tab %q", opts.TabFlag)
+			if effectiveTab != "" {
+				extra += fmt.Sprintf(" --tab %q", effectiveTab)
 			}
 			fmt.Fprintf(opts.Stderr, "Recover with: gsvc docs section replace %s %q -f %s%s\n", opts.DocID, opts.SectionQuery, tmpPath, extra)
 		} else {
 			extra := ""
-			if opts.TabFlag != "" {
-				extra += fmt.Sprintf(" --tab %q", opts.TabFlag)
+			if effectiveTab != "" {
+				extra += fmt.Sprintf(" --tab %q", effectiveTab)
 			}
 			fmt.Fprintf(opts.Stderr, "Recover with: gsvc docs update %s -f %s%s\n", opts.DocID, tmpPath, extra)
 		}
