@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	github.com/spf13/cobra v1.10.2
+	github.com/yuin/goldmark v1.8.8
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.317.0
 	gopkg.in/yaml.v3 v3.0.1

@@ -1,0 +1,286 @@
+// internal/service/docs/markdown_test.go
+package docs
+
+import (
+	"testing"
+
+	docsapi "google.golang.org/api/docs/v1"
+)
+
+func TestUTF16Len(t *testing.T) {
+	if got := utf16Len("abc"); got != 3 {
+		t.Fatalf("utf16Len(abc) = %d, want 3", got)
+	}
+	// Vietnamese diacritics are BMP (1 UTF-16 unit each).
+	if got := utf16Len("Xin chào"); got != 8 {
+		t.Fatalf("utf16Len(Xin chào) = %d, want 8", got)
+	}
+	// Surrogate-pair emoji 🚀 (U+1F680) is 2 UTF-16 code units.
+	if got := utf16Len("🚀a"); got != 3 {
+		t.Fatalf("utf16Len(🚀a) = %d, want 3", got)
+	}
+}
+
+func TestCompilePlainText(t *testing.T) {
+	if got := CompilePlainText("\r\n"); got.Text != "" || got.UTF16Length != 0 || len(got.ParagraphStyles) != 0 {
+		t.Fatalf("empty CompilePlainText = %+v, want empty", got)
+	}
+	got := CompilePlainText("Xin chào\r\n🚀\n")
+	if got.Text != "Xin chào\n🚀" {
+		t.Fatalf("Text = %q, want %q", got.Text, "Xin chào\n🚀")
+	}
+	if got.UTF16Length != 11 {
+		t.Fatalf("UTF16Length = %d, want 11", got.UTF16Length)
+	}
+	if len(got.ParagraphStyles) != 1 || got.ParagraphStyles[0].NamedStyleType != "NORMAL_TEXT" {
+		t.Fatalf("ParagraphStyles = %+v, want single NORMAL_TEXT", got.ParagraphStyles)
+	}
+}
+
+func TestCompileMarkdownUTF16AndStyles(t *testing.T) {
+	src := "# Xin chào 🚀\n\nHi **bold** *it* ~~del~~ `code` [link](https://example.com)\n\n> Quoted\n\n```go\nfmt.Println(1)\n```\n\n---\n"
+	c := CompileMarkdown(src)
+
+	if c.UTF16Length != utf16Len(c.Text) {
+		t.Fatalf("UTF16Length=%d != utf16Len(Text)=%d", c.UTF16Length, utf16Len(c.Text))
+	}
+
+	// Heading 1 "Xin chào 🚀" is 11 UTF-16 code units (9 + 2 for 🚀).
+	if len(c.ParagraphStyles) < 5 {
+		t.Fatalf("expected >= 5 paragraph styles, got %+v", c.ParagraphStyles)
+	}
+	if c.ParagraphStyles[0].NamedStyleType != "HEADING_1" || c.ParagraphStyles[0].StartOffset != 0 || c.ParagraphStyles[0].EndOffset != 11 {
+		t.Fatalf("heading style = %+v, want HEADING_1 [0, 11)", c.ParagraphStyles[0])
+	}
+
+	// Verify exact UTF-16 range of "bold" after "Xin chào 🚀\nHi " (11 + 1 + 3 = 15..19).
+	var foundBold, foundItalic, foundStrike, foundCode, foundLink, foundMuted bool
+	for _, ts := range c.TextStyles {
+		if ts.Bold && ts.StartOffset == 15 && ts.EndOffset == 19 {
+			foundBold = true
+		}
+		if ts.Italic {
+			foundItalic = true
+		}
+		if ts.Strikethrough {
+			foundStrike = true
+		}
+		if ts.Code {
+			foundCode = true
+		}
+		if ts.LinkURL == "https://example.com" {
+			foundLink = true
+		}
+		if ts.Muted {
+			foundMuted = true
+		}
+	}
+	if !foundBold || !foundItalic || !foundStrike || !foundCode || !foundLink || !foundMuted {
+		t.Fatalf("missing expected text styles: bold=%v italic=%v strike=%v code=%v link=%v muted=%v\nspans=%+v",
+			foundBold, foundItalic, foundStrike, foundCode, foundLink, foundMuted, c.TextStyles)
+	}
+
+	// Verify blockquote, code block, and horizontal rule paragraph styles.
+	var foundBQ, foundCB, foundHR bool
+	for _, ps := range c.ParagraphStyles {
+		if ps.Blockquote {
+			foundBQ = true
+		}
+		if ps.CodeBlock {
+			foundCB = true
+		}
+		if ps.HorizontalRule {
+			foundHR = true
+		}
+	}
+	if !foundBQ || !foundCB || !foundHR {
+		t.Fatalf("missing paragraph styles: bq=%v cb=%v hr=%v", foundBQ, foundCB, foundHR)
+	}
+}
+
+func TestBuildPass1OrderingBulletsAndTables(t *testing.T) {
+	src := "- First\n  - Nested\n\nParagraph\n\n1. Step A\n   1. Step A1\n\n| H1 | H2 |\n| --- | --- |\n| v1 | **v2** |\n\nAfter\n"
+	compiled := CompileMarkdown(src)
+
+	if len(compiled.Lists) != 2 {
+		t.Fatalf("expected 2 lists, got %d: %+v", len(compiled.Lists), compiled.Lists)
+	}
+	if compiled.Lists[0].RemovedTabs != 1 || compiled.Lists[1].RemovedTabs != 1 {
+		t.Fatalf("expected 1 removed tab per list, got %+v", compiled.Lists)
+	}
+	if len(compiled.Tables) != 1 || compiled.Tables[0].Rows != 2 || compiled.Tables[0].Cols != 2 {
+		t.Fatalf("unexpected compiled tables: %+v", compiled.Tables)
+	}
+
+	reqs, insertedLen := BuildPass1Requests(compiled, 1, BuildOpts{TabID: "t.0"})
+	if insertedLen != compiled.UTF16Length {
+		t.Fatalf("insertedLen = %d, want %d", insertedLen, compiled.UTF16Length)
+	}
+
+	// Verify strict Pass 1 ordering:
+	// 1. InsertText first
+	// 2. UpdateTextStyle / UpdateParagraphStyle before CreateParagraphBullets
+	// 3. CreateParagraphBullets in descending StartIndex order
+	// 4. InsertTable last, with adjusted index accounting for 2 removed tabs.
+	if reqs[0].InsertText == nil || reqs[0].InsertText.Location.Index != 1 || reqs[0].InsertText.Location.TabId != "t.0" {
+		t.Fatalf("first request must be InsertText at index 1 on tab t.0, got %+v", reqs[0])
+	}
+
+	var (
+		seenBullet      bool
+		seenTable       bool
+		prevBulletStart int64 = 1<<62 - 1
+		tableIdx        int64 = -1
+	)
+	for _, r := range reqs[1:] {
+		if r.UpdateTextStyle != nil || r.UpdateParagraphStyle != nil {
+			if seenBullet || seenTable {
+				t.Fatal("style request emitted after bullets/tables")
+			}
+		}
+		if r.CreateParagraphBullets != nil {
+			if seenTable {
+				t.Fatal("bullet request emitted after table")
+			}
+			seenBullet = true
+			if r.CreateParagraphBullets.Range.StartIndex >= prevBulletStart {
+				t.Fatalf("CreateParagraphBullets not in descending order: prev=%d cur=%d", prevBulletStart, r.CreateParagraphBullets.Range.StartIndex)
+			}
+			prevBulletStart = r.CreateParagraphBullets.Range.StartIndex
+		}
+		if r.InsertTable != nil {
+			seenTable = true
+			tableIdx = r.InsertTable.Location.Index
+		}
+	}
+
+	wantTableIdx := int64(1) + compiled.Tables[0].InsertOffset - 2
+	if tableIdx != wantTableIdx {
+		t.Fatalf("InsertTable index = %d, want %d (raw offset=%d minus 2 tabs)", tableIdx, wantTableIdx, compiled.Tables[0].InsertOffset)
+	}
+}
+
+func TestCountTablesBefore(t *testing.T) {
+	if got := countTablesBefore(nil, 10); got != 0 {
+		t.Fatalf("countTablesBefore(nil) = %d, want 0", got)
+	}
+	body := &docsapi.Body{
+		Content: []*docsapi.StructuralElement{
+			{StartIndex: 1, EndIndex: 10, Table: &docsapi.Table{Rows: 1, Columns: 1}},
+			{StartIndex: 11, EndIndex: 15, Paragraph: &docsapi.Paragraph{}},
+			{StartIndex: 20, EndIndex: 40, Table: &docsapi.Table{Rows: 2, Columns: 2}},
+		},
+	}
+	if got := countTablesBefore(body, 20); got != 1 {
+		t.Fatalf("countTablesBefore(body, 20) = %d, want 1", got)
+	}
+	if got := countTablesBefore(body, 25); got != 2 {
+		t.Fatalf("countTablesBefore(body, 25) = %d, want 2", got)
+	}
+}
+
+func TestBuildPass2TableRequestsDescendingCells(t *testing.T) {
+	compiled := CompileMarkdown("| H1 | H2 |\n| --- | --- |\n| c1 | **c2** |\n")
+	postTab := &ResolvedTab{
+		TabID: "t.0",
+		Body: &docsapi.Body{
+			Content: []*docsapi.StructuralElement{
+				// Pre-existing table before baseIndex should be skipped (preTableCount=1).
+				{StartIndex: 1, EndIndex: 10, Table: &docsapi.Table{Rows: 1, Columns: 1}},
+				// Newly inserted table.
+				{
+					StartIndex: 20, EndIndex: 60,
+					Table: &docsapi.Table{
+						Rows: 2, Columns: 2,
+						TableRows: []*docsapi.TableRow{
+							{TableCells: []*docsapi.TableCell{
+								{StartIndex: 22, Content: []*docsapi.StructuralElement{{StartIndex: 23, EndIndex: 24}}},
+								{StartIndex: 25, Content: []*docsapi.StructuralElement{{StartIndex: 26, EndIndex: 27}}},
+							}},
+							{TableCells: []*docsapi.TableCell{
+								{StartIndex: 30, Content: []*docsapi.StructuralElement{{StartIndex: 31, EndIndex: 32}}},
+								{StartIndex: 33, Content: []*docsapi.StructuralElement{{StartIndex: 34, EndIndex: 35}}},
+							}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	reqs, err := BuildPass2TableRequests(compiled, 1, postTab, "t.0")
+	if err != nil {
+		t.Fatalf("BuildPass2TableRequests error: %v", err)
+	}
+
+	var insertOrder []int64
+	for _, r := range reqs {
+		if r.InsertText != nil {
+			insertOrder = append(insertOrder, r.InsertText.Location.Index)
+		}
+	}
+	wantOrder := []int64{34, 31, 26, 23}
+	if len(insertOrder) != len(wantOrder) {
+		t.Fatalf("insertOrder = %v, want %v", insertOrder, wantOrder)
+	}
+	for i := range wantOrder {
+		if insertOrder[i] != wantOrder[i] {
+			t.Fatalf("insertOrder = %v, want %v", insertOrder, wantOrder)
+		}
+	}
+
+	// Header cells should emit Bold UpdateTextStyle, and **c2** should emit Bold on its span.
+	var boldCount int
+	for _, r := range reqs {
+		if r.UpdateTextStyle != nil && r.UpdateTextStyle.TextStyle.Bold {
+			boldCount++
+		}
+	}
+	if boldCount != 3 { // H1, H2, and **c2**
+		t.Fatalf("expected 3 bold requests (2 headers + **c2**), got %d", boldCount)
+	}
+}
+
+func TestBuildPass1LeadingTrailingNewlinesAndEmpty(t *testing.T) {
+	empty := CompileMarkdown("   \n\t\n")
+	if empty.Text != "" || empty.UTF16Length != 0 {
+		t.Fatalf("empty markdown should yield empty CompiledDoc, got %+v", empty)
+	}
+	reqs, n := BuildPass1Requests(empty, 5, BuildOpts{TabID: "t.0"})
+	if len(reqs) != 0 || n != 0 {
+		t.Fatalf("empty BuildPass1Requests = (%d reqs, %d len), want (0, 0)", len(reqs), n)
+	}
+
+	doc := CompilePlainText("hello")
+	reqs, n = BuildPass1Requests(doc, 10, BuildOpts{
+		TabID:           "t.1",
+		LeadingNewline:  true,
+		TrailingNewline: true,
+	})
+	if n != 7 { // "\nhello\n"
+		t.Fatalf("insertedLen = %d, want 7", n)
+	}
+	if reqs[0].InsertText.Text != "\nhello\n" || reqs[0].InsertText.Location.Index != 10 {
+		t.Fatalf("InsertText = %+v", reqs[0].InsertText)
+	}
+	// ParagraphStyle starts at contentBase (10 + 1 = 11) and ends at 11 + 5 + 1 = 17.
+	if reqs[1].UpdateParagraphStyle == nil ||
+		reqs[1].UpdateParagraphStyle.Range.StartIndex != 11 ||
+		reqs[1].UpdateParagraphStyle.Range.EndIndex != 17 {
+		t.Fatalf("ParagraphStyle range = %+v, want [11, 17)", reqs[1].UpdateParagraphStyle)
+	}
+}
+
+func TestBuildPass2TableRequestsErrors(t *testing.T) {
+	compiled := CompileMarkdown("| A |\n| - |\n| 1 |\n")
+	if _, err := BuildPass2TableRequests(compiled, 0, nil, "t.0"); err == nil {
+		t.Fatal("expected error for nil postTab")
+	}
+	postTab := &ResolvedTab{TabID: "t.0", Body: &docsapi.Body{}}
+	if _, err := BuildPass2TableRequests(compiled, 0, postTab, "t.0"); err == nil {
+		t.Fatal("expected error when document has fewer tables than expected")
+	}
+	if reqs, err := BuildPass2TableRequests(CompiledDoc{}, 0, nil, "t.0"); err != nil || reqs != nil {
+		t.Fatalf("no tables should return (nil, nil), got (%v, %v)", reqs, err)
+	}
+}
