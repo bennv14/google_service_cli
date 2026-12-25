@@ -276,12 +276,30 @@ func (c *mdCompiler) compileCodeLines(lines *text.Segments) {
 }
 
 func (c *mdCompiler) compileTopList(listNode *ast.List, inBlockquote bool) {
-	c.startNonTableBlock()
-	listStart := c.offset
+	preset := "BULLET_DISC_CIRCLE_SQUARE"
+	if listNode.IsOrdered() {
+		preset = "NUMBERED_DECIMAL_ALPHA_ROMAN"
+	}
+
 	var (
-		removedTabs int64
-		itemCount   int
+		runActive      bool
+		runStart       int64
+		runRemovedTabs int64
 	)
+
+	flushRun := func() {
+		if !runActive {
+			return
+		}
+		c.lists = append(c.lists, ListSpan{
+			StartOffset:  runStart,
+			EndOffset:    c.offset,
+			BulletPreset: preset,
+			RemovedTabs:  runRemovedTabs,
+		})
+		runActive = false
+		runRemovedTabs = 0
+	}
 
 	var walkList func(ln *ast.List, depth int)
 	walkList = func(ln *ast.List, depth int) {
@@ -294,13 +312,17 @@ func (c *mdCompiler) compileTopList(listNode *ast.List, inBlockquote bool) {
 				case *ast.List:
 					walkList(ch, depth+1)
 				case *ast.TextBlock, *ast.Paragraph:
-					if itemCount > 0 {
+					if !runActive {
+						c.startNonTableBlock()
+						runStart = c.offset
+						runActive = true
+					} else {
 						c.writeStr("\n")
 					}
 					itemStart := c.offset
 					if depth > 0 {
 						c.writeStr(strings.Repeat("\t", depth))
-						removedTabs += int64(depth)
+						runRemovedTabs += int64(depth)
 					}
 					var baseStyle inlineStyle
 					if inBlockquote {
@@ -313,8 +335,8 @@ func (c *mdCompiler) compileTopList(listNode *ast.List, inBlockquote bool) {
 						NamedStyleType: "NORMAL_TEXT",
 						Blockquote:     inBlockquote,
 					})
-					itemCount++
 				default:
+					flushRun()
 					c.compileBlock(ch, inBlockquote)
 				}
 			}
@@ -322,19 +344,7 @@ func (c *mdCompiler) compileTopList(listNode *ast.List, inBlockquote bool) {
 	}
 
 	walkList(listNode, 0)
-	if itemCount == 0 {
-		return
-	}
-	preset := "BULLET_DISC_CIRCLE_SQUARE"
-	if listNode.IsOrdered() {
-		preset = "NUMBERED_DECIMAL_ALPHA_ROMAN"
-	}
-	c.lists = append(c.lists, ListSpan{
-		StartOffset:  listStart,
-		EndOffset:    c.offset,
-		BulletPreset: preset,
-		RemovedTabs:  removedTabs,
-	})
+	flushRun()
 }
 
 func (c *mdCompiler) compileTable(tbl *extast.Table) {

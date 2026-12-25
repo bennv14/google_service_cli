@@ -284,3 +284,93 @@ func TestBuildPass2TableRequestsErrors(t *testing.T) {
 		t.Fatalf("no tables should return (nil, nil), got (%v, %v)", reqs, err)
 	}
 }
+
+func TestCompileMarkdownListWithHeadingItem(t *testing.T) {
+	compiled := CompileMarkdown("- # Heading\n- Second\n")
+	if compiled.Text != "Heading\nSecond" {
+		t.Fatalf("Text = %q, want %q", compiled.Text, "Heading\nSecond")
+	}
+	if len(compiled.ParagraphStyles) != 2 {
+		t.Fatalf("ParagraphStyles = %+v, want 2 spans", compiled.ParagraphStyles)
+	}
+	if compiled.ParagraphStyles[0].NamedStyleType != "HEADING_1" ||
+		compiled.ParagraphStyles[0].StartOffset != 0 ||
+		compiled.ParagraphStyles[0].EndOffset != 7 {
+		t.Fatalf("first paragraph style = %+v, want HEADING_1 [0, 7)", compiled.ParagraphStyles[0])
+	}
+	if compiled.ParagraphStyles[1].NamedStyleType != "NORMAL_TEXT" ||
+		compiled.ParagraphStyles[1].StartOffset != 8 ||
+		compiled.ParagraphStyles[1].EndOffset != 14 {
+		t.Fatalf("second paragraph style = %+v, want NORMAL_TEXT [8, 14)", compiled.ParagraphStyles[1])
+	}
+	if len(compiled.Lists) != 1 || compiled.Lists[0].StartOffset != 8 || compiled.Lists[0].EndOffset != 14 {
+		t.Fatalf("Lists = %+v, want single ListSpan [8, 14)", compiled.Lists)
+	}
+
+	reqs, _ := BuildPass1Requests(compiled, 1, BuildOpts{TabID: "t.0"})
+	var bulletReqs []*docsapi.CreateParagraphBulletsRequest
+	for _, r := range reqs {
+		if r.CreateParagraphBullets != nil {
+			bulletReqs = append(bulletReqs, r.CreateParagraphBullets)
+		}
+	}
+	if len(bulletReqs) != 1 {
+		t.Fatalf("expected 1 CreateParagraphBullets request, got %d", len(bulletReqs))
+	}
+	// "Second" is at offsets [8, 14); with baseIndex=1, range is [9, 16) and never covers "Heading" [1, 8).
+	if bulletReqs[0].Range.StartIndex != 9 || bulletReqs[0].Range.EndIndex != 16 {
+		t.Fatalf("CreateParagraphBullets range = [%d, %d), want [9, 16)",
+			bulletReqs[0].Range.StartIndex, bulletReqs[0].Range.EndIndex)
+	}
+}
+
+func TestBuildPass1IntraListTableWithNestedItem(t *testing.T) {
+	src := "- First\n  - Nested\n\n  | H1 | H2 |\n  | --- | --- |\n  | v1 | v2 |\n\n- After\n"
+	compiled := CompileMarkdown(src)
+
+	if len(compiled.Tables) != 1 {
+		t.Fatalf("expected 1 table, got %d: %+v", len(compiled.Tables), compiled.Tables)
+	}
+	if len(compiled.Lists) != 2 {
+		t.Fatalf("expected 2 split ListSpans around intra-list table, got %d: %+v", len(compiled.Lists), compiled.Lists)
+	}
+	tblOffset := compiled.Tables[0].InsertOffset
+	if compiled.Lists[0].RemovedTabs != 1 || compiled.Lists[0].EndOffset > tblOffset {
+		t.Fatalf("first ListSpan = %+v, want RemovedTabs=1 and EndOffset <= %d", compiled.Lists[0], tblOffset)
+	}
+	if compiled.Lists[1].StartOffset < tblOffset {
+		t.Fatalf("second ListSpan = %+v, want StartOffset >= %d", compiled.Lists[1], tblOffset)
+	}
+
+	const baseIndex int64 = 1
+	reqs, _ := BuildPass1Requests(compiled, baseIndex, BuildOpts{TabID: "t.0"})
+
+	var (
+		bulletReqs []*docsapi.CreateParagraphBulletsRequest
+		tableIdx   int64 = -1
+	)
+	for _, r := range reqs {
+		if r.CreateParagraphBullets != nil {
+			bulletReqs = append(bulletReqs, r.CreateParagraphBullets)
+		}
+		if r.InsertTable != nil {
+			tableIdx = r.InsertTable.Location.Index
+		}
+	}
+	if len(bulletReqs) != 2 {
+		t.Fatalf("expected 2 CreateParagraphBullets requests, got %d", len(bulletReqs))
+	}
+	// Neither bullet range may span across the pre-bullet table InsertOffset.
+	preBulletTableIdx := baseIndex + tblOffset
+	for _, br := range bulletReqs {
+		if br.Range.StartIndex < preBulletTableIdx && br.Range.EndIndex > preBulletTableIdx {
+			t.Fatalf("CreateParagraphBullets range [%d, %d) spans across table offset %d",
+				br.Range.StartIndex, br.Range.EndIndex, preBulletTableIdx)
+		}
+	}
+
+	wantTableIdx := baseIndex + tblOffset - 1
+	if tableIdx != wantTableIdx {
+		t.Fatalf("InsertTable index = %d, want %d (raw offset=%d minus 1 removed tab)", tableIdx, wantTableIdx, tblOffset)
+	}
+}
