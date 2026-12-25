@@ -255,3 +255,166 @@ func TestFriendlyErrorsMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteSectionAndEditCommands(t *testing.T) {
+	t.Setenv("VISUAL", "")
+	t.Setenv("EDITOR", "fake-ed")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/documents":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId": "doc-created",
+				"title":      "Plan",
+				"revisionId": "rev-1",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/documents/doc-1":
+			_ = json.NewEncoder(w).Encode(sampleDocJSON("doc-1", "rev-2"))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, ":batchUpdate"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId":   "doc-1",
+				"writeControl": map[string]any{"requiredRevisionId": "rev-3"},
+				"replies":      []map[string]any{{"replaceAllText": map[string]any{"occurrencesChanged": 1}}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	defer func() {
+		testClientOpts = nil
+		testEditorRunner = nil
+	}()
+
+	runJSON := func(args []string, stdin string) (map[string]any, string) {
+		t.Helper()
+		var outBuf, errBuf bytes.Buffer
+		deps := setupTestDeps(srv, "json", true, &outBuf)
+		cmd := New().Command(deps)
+		cmd.SetErr(&errBuf)
+		cmd.SetIn(strings.NewReader(stdin))
+		cmd.SetArgs(args)
+		if err := cmd.ExecuteContext(context.Background()); err != nil {
+			t.Fatalf("cmd %v failed: %v", args, err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(outBuf.Bytes(), &obj); err != nil {
+			t.Fatalf("cmd %v produced invalid JSON stdout: %v\nstdout=%q\nstderr=%q", args, err, outBuf.String(), errBuf.String())
+		}
+		return obj, errBuf.String()
+	}
+
+	// create (empty and with text)
+	obj, _ := runJSON([]string{"create", "Plan"}, "")
+	if obj["documentId"] != "doc-created" {
+		t.Fatalf("create json = %+v", obj)
+	}
+
+	// append via piped stdin
+	obj, _ = runJSON([]string{"append", "doc-1"}, "Piped line")
+	if obj["action"] != "appended" {
+		t.Fatalf("append json = %+v", obj)
+	}
+
+	// insert at index
+	obj, _ = runJSON([]string{"insert", "doc-1", "--at", "7", "Inserted"}, "")
+	if obj["action"] != "inserted" {
+		t.Fatalf("insert json = %+v", obj)
+	}
+
+	// replace
+	obj, _ = runJSON([]string{"replace", "doc-1", "Hello", "Hi", "--match-case"}, "")
+	if obj["occurrencesChanged"].(float64) != 1 {
+		t.Fatalf("replace json = %+v", obj)
+	}
+
+	// update via --file
+	mdFile := filepath.Join(t.TempDir(), "body.md")
+	if err := os.WriteFile(mdFile, []byte("# Updated\n\nBody"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	obj, _ = runJSON([]string{"update", "doc-1", "-f", mdFile}, "")
+	if obj["action"] != "updated" {
+		t.Fatalf("update json = %+v", obj)
+	}
+
+	// clear
+	obj, _ = runJSON([]string{"clear", "doc-1"}, "")
+	if obj["action"] != "cleared" {
+		t.Fatalf("clear json = %+v", obj)
+	}
+
+	// section list
+	obj, _ = runJSON([]string{"section", "list", "doc-1"}, "")
+	if len(obj["sections"].([]any)) != 1 {
+		t.Fatalf("section list json = %+v", obj)
+	}
+
+	// section read defaults to text when OutputExplicit is false
+	var secTextBuf bytes.Buffer
+	depsText := setupTestDeps(srv, "table", false, &secTextBuf)
+	cmdSecRead := New().Command(depsText)
+	cmdSecRead.SetArgs([]string{"sec", "read", "doc-1", "Intro"})
+	if err := cmdSecRead.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("sec read: %v", err)
+	}
+	if secTextBuf.String() != "Hello\n" {
+		t.Fatalf("sec read text = %q, want %q", secTextBuf.String(), "Hello\n")
+	}
+
+	// section replace & section append
+	obj, _ = runJSON([]string{"section", "replace", "doc-1", "Intro", "New body"}, "")
+	if obj["action"] != "section_replaced" {
+		t.Fatalf("section replace json = %+v", obj)
+	}
+	obj, _ = runJSON([]string{"section", "append", "doc-1", "Intro", "More text"}, "")
+	if obj["action"] != "section_appended" {
+		t.Fatalf("section append json = %+v", obj)
+	}
+
+	// edit with --dry-run keeps stdout pristine JSON while diff prints to stderr
+	testEditorRunner = &fakeEditorRunner{fn: func(_ []string, p string) error {
+		return os.WriteFile(p, []byte("# Intro\n\nEdited\n"), 0o600)
+	}}
+	obj, errOut := runJSON([]string{"edit", "doc-1", "--dry-run"}, "")
+	if obj["action"] != "dry_run" || !strings.Contains(errOut, "+Edited") {
+		t.Fatalf("edit dry-run json=%+v stderr=%q", obj, errOut)
+	}
+
+	// edit unchanged prints "No changes made." to stderr while stdout remains valid JSON
+	testEditorRunner = &fakeEditorRunner{}
+	obj, errOut = runJSON([]string{"edit", "doc-1"}, "")
+	if obj["action"] != "unchanged" || !strings.Contains(errOut, "No changes made.") {
+		t.Fatalf("edit unchanged json=%+v stderr=%q", obj, errOut)
+	}
+}
+
+func TestLocalValidationBeforeAuth(t *testing.T) {
+	deps := &service.Deps{
+		Out: output.NewWriter("json", &bytes.Buffer{}),
+		NewClient: func(ctx context.Context, scopes ...string) (*http.Client, error) {
+			t.Fatal("NewClient must not be called when local validation fails")
+			return nil, nil
+		},
+	}
+
+	invalidInvocations := [][]string{
+		{"info", "https://drive.google.com/file/d/123"},
+		{"read", "doc-1", "--format", "bogus"},
+		{"read", "doc-1", "--include-heading"},
+		{"export", "doc-1", "--format", "xlsx"},
+		{"insert", "doc-1", "--at", "0", "hi"},
+		{"replace", "doc-1", "", "x"},
+		{"update", "doc-1", "--revision", "r1", "--force", "hi"},
+		{"update", "doc-1"},
+		{"edit", "doc-1", "--include-heading"},
+	}
+
+	for _, args := range invalidInvocations {
+		cmd := New().Command(deps)
+		cmd.SetIn(strings.NewReader(""))
+		cmd.SetArgs(args)
+		if err := cmd.ExecuteContext(context.Background()); err == nil {
+			t.Fatalf("expected validation error for %v", args)
+		}
+	}
+}

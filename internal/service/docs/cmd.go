@@ -48,6 +48,14 @@ func (s *svc) Command(d *service.Deps) *cobra.Command {
 		infoCmd(d),
 		readCmd(d),
 		exportCmd(d),
+		createCmd(d),
+		appendCmd(d),
+		insertCmd(d),
+		replaceCmd(d),
+		updateCmd(d),
+		clearCmd(d),
+		sectionCmd(d),
+		editCmd(d),
 	)
 	return cmd
 }
