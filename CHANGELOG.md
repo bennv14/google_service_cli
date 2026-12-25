@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.2.1] - 2026-12-25
+
+### Fixed
+
+- **Google Chat message formatting (`gsvc chat send`, `gsvc chat edit`)**: set
+  `markupSyntax` to `MARKUP_SYNTAX_CHAT` on outgoing `messages.create` (when
+  text is non-empty) and `messages.patch` (keeping `updateMask=text`) requests
+  so single newlines and native Google Chat markup (`*bold*`, `_italic_`,
+  `~strike~`, `code`, `<url|label>`) are preserved consistently across Cloud
+  projects regardless of their default Chat app syntax (#22, #23).
+
 ## [v3.2.0] - 2026-12-13
 
 ### Added
@@ -294,7 +305,8 @@ First release.
 - Global flags: `--profile`, `--output`/`-o`, `--verbose`.
 - Build-time version injection surfaced by `gsvc version`.
 
-[Unreleased]: https://github.com/bennv14/google_service_cli/compare/v3.2.0...HEAD
+[Unreleased]: https://github.com/bennv14/google_service_cli/compare/v3.2.1...HEAD
+[v3.2.1]: https://github.com/bennv14/google_service_cli/compare/v3.2.0...v3.2.1
 [v3.2.0]: https://github.com/bennv14/google_service_cli/compare/v3.1.1...v3.2.0
 [v3.1.1]: https://github.com/bennv14/google_service_cli/compare/v3.1.0...v3.1.1
 [v3.1.0]: https://github.com/bennv14/google_service_cli/compare/v3.0.1...v3.1.0
