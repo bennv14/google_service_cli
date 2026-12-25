@@ -17,6 +17,7 @@ import (
 	"github.com/bennv14/google_service_cli/internal/output"
 	"github.com/bennv14/google_service_cli/internal/service"
 	"github.com/bennv14/google_service_cli/internal/service/chat"
+	"github.com/bennv14/google_service_cli/internal/service/docs"
 	"github.com/bennv14/google_service_cli/internal/service/drive"
 	"github.com/bennv14/google_service_cli/internal/service/sheets"
 )
@@ -27,6 +28,7 @@ var services = []service.Service{
 	drive.New(),
 	chat.New(),
 	sheets.New(),
+	docs.New(),
 }
 
 // serviceScopes returns the deduplicated, sorted union of every service's scopes.
@@ -67,7 +69,7 @@ func buildRootCmdWithDeps() (*cobra.Command, *service.Deps) {
 		Use:   "gsvc",
 		Short: "A CLI for interacting with Google services",
 		Long: `gsvc is a command line tool for interacting with
-various Google services (Drive, Sheets, Gmail, ...).`,
+various Google services (Drive, Chat, Sheets, Docs, ...).`,
 		Version:       versionString(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
