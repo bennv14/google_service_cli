@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -34,7 +35,7 @@ func (s *svc) Name() string {
 }
 
 func (s *svc) Scopes() []string {
-	return OAuthScopes
+	return slices.Clone(OAuthScopes)
 }
 
 func (s *svc) Command(d *service.Deps) *cobra.Command {

@@ -119,46 +119,83 @@ func splitCommandLine(s string) ([]string, error) {
 	return parts, nil
 }
 
+const maxDiffCells = 2_000_000
+
 // UnifiedDiff renders a clean line-level unified diff for --dry-run inspection.
 func UnifiedDiff(oldText, newText, label string) string {
+	return unifiedDiffWithLimit(oldText, newText, label, maxDiffCells)
+}
+
+func unifiedDiffWithLimit(oldText, newText, label string, maxCells int) string {
 	oldLines := splitDiffLines(oldText)
 	newLines := splitDiffLines(newText)
 
 	m, n := len(oldLines), len(newLines)
-	dp := make([][]int, m+1)
-	for i := range dp {
-		dp[i] = make([]int, n+1)
-	}
-	for i := m - 1; i >= 0; i-- {
-		for j := n - 1; j >= 0; j-- {
-			if oldLines[i] == newLines[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
-			} else if dp[i+1][j] >= dp[i][j+1] {
-				dp[i][j] = dp[i+1][j]
-			} else {
-				dp[i][j] = dp[i][j+1]
-			}
-		}
-	}
-
 	var b strings.Builder
 	fmt.Fprintf(&b, "--- a/%s\n+++ b/%s\n", label, label)
 	fmt.Fprintf(&b, "@@ -1,%d +1,%d @@\n", m, n)
 
-	i, j := 0, 0
-	for i < m || j < n {
-		switch {
-		case i < m && j < n && oldLines[i] == newLines[j]:
-			fmt.Fprintf(&b, " %s\n", oldLines[i])
-			i++
-			j++
-		case j < n && (i == m || dp[i][j+1] >= dp[i+1][j]):
-			fmt.Fprintf(&b, "+%s\n", newLines[j])
-			j++
-		default:
-			fmt.Fprintf(&b, "-%s\n", oldLines[i])
-			i++
+	// Trim matching leading and trailing lines before running LCS.
+	prefix := 0
+	for prefix < m && prefix < n && oldLines[prefix] == newLines[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < m-prefix && suffix < n-prefix && oldLines[m-1-suffix] == newLines[n-1-suffix] {
+		suffix++
+	}
+
+	for _, line := range oldLines[:prefix] {
+		fmt.Fprintf(&b, " %s\n", line)
+	}
+
+	oldMid := oldLines[prefix : m-suffix]
+	newMid := newLines[prefix : n-suffix]
+	om, on := len(oldMid), len(newMid)
+
+	if om > 0 && on > 0 && maxCells >= 0 && om <= maxCells/on {
+		dp := make([][]int, om+1)
+		for i := range dp {
+			dp[i] = make([]int, on+1)
 		}
+		for i := om - 1; i >= 0; i-- {
+			for j := on - 1; j >= 0; j-- {
+				if oldMid[i] == newMid[j] {
+					dp[i][j] = dp[i+1][j+1] + 1
+				} else if dp[i+1][j] >= dp[i][j+1] {
+					dp[i][j] = dp[i+1][j]
+				} else {
+					dp[i][j] = dp[i][j+1]
+				}
+			}
+		}
+
+		i, j := 0, 0
+		for i < om || j < on {
+			switch {
+			case i < om && j < on && oldMid[i] == newMid[j]:
+				fmt.Fprintf(&b, " %s\n", oldMid[i])
+				i++
+				j++
+			case i < om && (j == on || dp[i+1][j] >= dp[i][j+1]):
+				fmt.Fprintf(&b, "-%s\n", oldMid[i])
+				i++
+			default:
+				fmt.Fprintf(&b, "+%s\n", newMid[j])
+				j++
+			}
+		}
+	} else {
+		for _, line := range oldMid {
+			fmt.Fprintf(&b, "-%s\n", line)
+		}
+		for _, line := range newMid {
+			fmt.Fprintf(&b, "+%s\n", line)
+		}
+	}
+
+	for _, line := range oldLines[m-suffix:] {
+		fmt.Fprintf(&b, " %s\n", line)
 	}
 	return b.String()
 }

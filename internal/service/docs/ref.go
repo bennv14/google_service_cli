@@ -28,6 +28,10 @@ func ParseDocRef(raw string) (DocRef, error) {
 		if err != nil {
 			return DocRef{}, fmt.Errorf("invalid document URL %q: %w", raw, err)
 		}
+		scheme := strings.ToLower(u.Scheme)
+		if scheme != "http" && scheme != "https" {
+			return DocRef{}, fmt.Errorf("unsupported URL scheme %q: expected http or https", u.Scheme)
+		}
 		if !strings.EqualFold(u.Hostname(), "docs.google.com") {
 			return DocRef{}, fmt.Errorf("unsupported host %q: expected a docs.google.com document URL", u.Hostname())
 		}
@@ -73,6 +77,9 @@ func extractDocIDFromPath(p string) (string, bool) {
 func validateDocID(id string) error {
 	if id == "" {
 		return errors.New("document ID cannot be empty")
+	}
+	if id == "." || id == ".." {
+		return fmt.Errorf("invalid document ID %q: dot path segments are not allowed", id)
 	}
 	for _, r := range id {
 		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f || strings.ContainsRune(`/@?#:\%`, r) {

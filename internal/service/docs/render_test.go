@@ -272,3 +272,74 @@ func TestRenderEdgeCasesAndReportSummary(t *testing.T) {
 		t.Fatalf("Summary() = %q, want %q", got, wantSummary)
 	}
 }
+
+func TestRenderTableOrderedListsAndNestedTables(t *testing.T) {
+	tab := &ResolvedTab{
+		TabID: "t.0",
+		Lists: map[string]docsapi.List{
+			"list-o": {
+				ListProperties: &docsapi.ListProperties{
+					NestingLevels: []*docsapi.NestingLevel{
+						{GlyphType: "DECIMAL"},
+					},
+				},
+			},
+		},
+		Body: &docsapi.Body{
+			Content: []*docsapi.StructuralElement{
+				{
+					StartIndex: 1, EndIndex: 60,
+					Table: &docsapi.Table{
+						Rows: 1, Columns: 2,
+						TableRows: []*docsapi.TableRow{
+							{
+								TableCells: []*docsapi.TableCell{
+									{
+										Content: []*docsapi.StructuralElement{
+											{
+												StartIndex: 3, EndIndex: 10,
+												Paragraph: &docsapi.Paragraph{
+													Bullet:   &docsapi.Bullet{ListId: "list-o", NestingLevel: 0},
+													Elements: []*docsapi.ParagraphElement{{TextRun: &docsapi.TextRun{Content: "First\n"}}},
+												},
+											},
+											{
+												StartIndex: 10, EndIndex: 18,
+												Paragraph: &docsapi.Paragraph{
+													Bullet:   &docsapi.Bullet{ListId: "list-o", NestingLevel: 0},
+													Elements: []*docsapi.ParagraphElement{{TextRun: &docsapi.TextRun{Content: "Second\n"}}},
+												},
+											},
+										},
+									},
+									{
+										Content: []*docsapi.StructuralElement{
+											{
+												StartIndex: 20, EndIndex: 40,
+												Table: &docsapi.Table{Rows: 1, Columns: 1},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	res := RenderTab(tab)
+	if !strings.Contains(res.Markdown, "1. First<br>1. Second") {
+		t.Fatalf("expected ordered list markers inside table cell, got:\n%s", res.Markdown)
+	}
+	if strings.Contains(res.Markdown, "- First") {
+		t.Fatalf("expected ordered list not rendered as unordered bullet:\n%s", res.Markdown)
+	}
+	if !strings.Contains(res.Markdown, "[nested table]") || !strings.Contains(res.Text, "[nested table]") {
+		t.Fatalf("expected [nested table] placeholder in markdown and text:\nmd=%q\ntxt=%q", res.Markdown, res.Text)
+	}
+	if res.NonMarkdown.Total != 1 || res.NonMarkdown.Counts["nested table"] != 1 {
+		t.Fatalf("NonMarkdown = %+v, want Total=1 nested table=1", res.NonMarkdown)
+	}
+}

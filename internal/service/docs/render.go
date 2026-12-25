@@ -89,7 +89,7 @@ func RenderRange(tab *ResolvedTab, bounds *IndexRange) RenderResult {
 			blocks = append(blocks, block{md: "[table of contents]", txt: "[table of contents]"})
 
 		case elem.Table != nil:
-			mdTbl, txtTbl := renderTable(elem.Table, &report)
+			mdTbl, txtTbl := renderTable(elem.Table, tab.Lists, &report)
 			if mdTbl != "" || txtTbl != "" {
 				blocks = append(blocks, block{md: mdTbl, txt: txtTbl})
 			}
@@ -239,7 +239,7 @@ func renderParagraph(p *docsapi.Paragraph, lists map[string]docsapi.List, report
 	return mdStr, txtStr, false, "", true
 }
 
-func renderTable(tbl *docsapi.Table, report *NonMarkdownReport) (string, string) {
+func renderTable(tbl *docsapi.Table, lists map[string]docsapi.List, report *NonMarkdownReport) (string, string) {
 	if tbl == nil || len(tbl.TableRows) == 0 {
 		return "", ""
 	}
@@ -253,11 +253,15 @@ func renderTable(tbl *docsapi.Table, report *NonMarkdownReport) (string, string)
 			var cellMD, cellTxt []string
 			for _, ce := range cell.Content {
 				if ce.Paragraph != nil {
-					m, t, _, _, ok := renderParagraph(ce.Paragraph, nil, report)
+					m, t, _, _, ok := renderParagraph(ce.Paragraph, lists, report)
 					if ok {
 						cellMD = append(cellMD, m)
 						cellTxt = append(cellTxt, t)
 					}
+				} else if ce.Table != nil {
+					report.add("nested table", 1)
+					cellMD = append(cellMD, "[nested table]")
+					cellTxt = append(cellTxt, "[nested table]")
 				} else if ce.TableOfContents != nil {
 					report.add("table of contents", 1)
 				}

@@ -62,6 +62,35 @@ func TestResolveEditorCmdAndUnifiedDiff(t *testing.T) {
 	if !strings.Contains(diff, "--- a/doc-1.md") || !strings.Contains(diff, "-line2") || !strings.Contains(diff, "+line2-edited") {
 		t.Fatalf("unexpected diff:\n%s", diff)
 	}
+
+	// Prefix and suffix context lines are preserved around a middle edit.
+	ctxDiff := UnifiedDiff("head\nold1\nold2\ntail\n", "head\nnew1\nold2\ntail\n", "doc-ctx.md")
+	wantCtx := "--- a/doc-ctx.md\n+++ b/doc-ctx.md\n@@ -1,4 +1,4 @@\n head\n-old1\n+new1\n old2\n tail\n"
+	if ctxDiff != wantCtx {
+		t.Fatalf("ctxDiff mismatch:\ngot:\n%s\nwant:\n%s", ctxDiff, wantCtx)
+	}
+
+	// Fallback when differing middle exceeds DP cell limit preserves prefix/suffix
+	// and emits all oldMid lines before all newMid lines.
+	fallback := unifiedDiffWithLimit("head\na\nb\nc\ntail\n", "head\nx\nb\ny\ntail\n", "doc-big.md", 4)
+	wantFallback := "--- a/doc-big.md\n+++ b/doc-big.md\n@@ -1,5 +1,5 @@\n head\n-a\n-b\n-c\n+x\n+b\n+y\n tail\n"
+	if fallback != wantFallback {
+		t.Fatalf("fallback diff mismatch:\ngot:\n%s\nwant:\n%s", fallback, wantFallback)
+	}
+
+	// Verify UnifiedDiff handles >maxDiffCells differing middle without blowing up memory.
+	oldBig := make([]string, 1502)
+	newBig := make([]string, 1502)
+	oldBig[0], newBig[0] = "prefix", "prefix"
+	oldBig[1501], newBig[1501] = "suffix", "suffix"
+	for i := 1; i <= 1500; i++ {
+		oldBig[i] = "old-" + strings.Repeat("a", i%5+1)
+		newBig[i] = "new-" + strings.Repeat("b", i%5+1)
+	}
+	bigDiff := UnifiedDiff(strings.Join(oldBig, "\n"), strings.Join(newBig, "\n"), "big.md")
+	if !strings.Contains(bigDiff, " prefix\n-old-") || !strings.Contains(bigDiff, "+new-") || !strings.HasSuffix(bigDiff, " suffix\n") {
+		t.Fatalf("large UnifiedDiff did not preserve expected fallback structure")
+	}
 }
 
 func TestRunEditWorkflowCases(t *testing.T) {

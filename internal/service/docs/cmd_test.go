@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -45,6 +46,10 @@ func TestDocsServiceNameAndScopes(t *testing.T) {
 	}
 	if slices.Contains(scopes, "https://www.googleapis.com/auth/drive") {
 		t.Fatal("full drive write scope must never be requested")
+	}
+	scopes[0] = "mutated"
+	if OAuthScopes[0] == "mutated" {
+		t.Fatal("Scopes() must return a defensive copy of OAuthScopes")
 	}
 }
 
@@ -248,6 +253,8 @@ func TestFriendlyErrorsMapping(t *testing.T) {
 		var buf bytes.Buffer
 		deps := setupTestDeps(srv, "json", true, &buf)
 		cmd := New().Command(deps)
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
 		cmd.SetArgs(tc.args)
 		err := cmd.ExecuteContext(context.Background())
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -411,6 +418,8 @@ func TestLocalValidationBeforeAuth(t *testing.T) {
 
 	for _, args := range invalidInvocations {
 		cmd := New().Command(deps)
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
 		cmd.SetIn(strings.NewReader(""))
 		cmd.SetArgs(args)
 		if err := cmd.ExecuteContext(context.Background()); err == nil {

@@ -415,3 +415,175 @@ func TestDriveExportAndPartialFileCleanup(t *testing.T) {
 		t.Fatalf("expected partial file %q to be deleted, stat err = %v", partialPath, statErr)
 	}
 }
+
+func TestExportDocumentPreservesExistingFileOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "existing.pdf")
+	const original = "original content"
+	if err := os.WriteFile(outPath, []byte(original), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	badExp := mockExporter{rc: &failingReadCloser{chunk: []byte("%PDF-1.4 partial")}}
+	if _, err := ExportDocument(context.Background(), badExp, "doc-exp", "pdf", outPath, nil, false); err == nil {
+		t.Fatal("expected stream error")
+	}
+
+	got, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("ReadFile existing: %v", err)
+	}
+	if string(got) != original {
+		t.Fatalf("existing file overwritten: got %q, want %q", string(got), original)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".gsvc-export-") {
+			t.Fatalf("leftover temp file found: %s", entry.Name())
+		}
+	}
+}
+
+func TestReplaceSectionEmptyFinalBulletedHeadingKeepsBullet(t *testing.T) {
+	var lastBatch map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/documents/doc-bullet-end":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId": "doc-bullet-end",
+				"title":      "Bullet End",
+				"revisionId": "rev-1",
+				"tabs": []map[string]any{
+					{
+						"tabProperties": map[string]any{"tabId": "t.0", "title": "Main", "index": 0},
+						"documentTab": map[string]any{
+							"body": map[string]any{
+								"content": []map[string]any{
+									{
+										"startIndex": 1, "endIndex": 7,
+										"paragraph": map[string]any{
+											"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1", "headingId": "h.1"},
+											"bullet":         map[string]any{"listId": "list-1"},
+											"elements":       []map[string]any{{"startIndex": 1, "endIndex": 7, "textRun": map[string]any{"content": "Intro\n"}}},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, ":batchUpdate"):
+			_ = json.NewDecoder(r.Body).Decode(&lastBatch)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId":   "doc-bullet-end",
+				"writeControl": map[string]any{"requiredRevisionId": "rev-2"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := testClient(t, srv)
+	res, err := cl.ReplaceSection(context.Background(), "doc-bullet-end", "", "", "Intro", 0, false, "Body", false, "", false)
+	if err != nil {
+		t.Fatalf("ReplaceSection: %v", err)
+	}
+	if res.Action != "section_replaced" {
+		t.Fatalf("res = %+v", res)
+	}
+
+	reqs := lastBatch["requests"].([]any)
+	for _, rawReq := range reqs {
+		reqMap := rawReq.(map[string]any)
+		if _, hasDelBullets := reqMap["deleteParagraphBullets"]; hasDelBullets {
+			t.Fatalf("unexpected deleteParagraphBullets request for empty final-paragraph heading: %+v", reqs)
+		}
+	}
+	ins := reqs[0].(map[string]any)["insertText"].(map[string]any)
+	if ins["text"].(string) != "\nBody" {
+		t.Fatalf("insertText = %+v, want leading newline before Body", ins)
+	}
+}
+
+func TestPass2RevisionFallbackWhenPass1OmitsWriteControl(t *testing.T) {
+	batchCalls := 0
+	getCalls := 0
+	var pass2WriteControl map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/documents/doc-tbl-nowc":
+			getCalls++
+			if getCalls == 1 {
+				_ = json.NewEncoder(w).Encode(sampleDocJSON("doc-tbl-nowc", "rev-10"))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId": "doc-tbl-nowc",
+				"revisionId": "rev-11",
+				"tabs": []map[string]any{
+					{
+						"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+						"documentTab": map[string]any{
+							"body": map[string]any{
+								"content": []map[string]any{
+									{
+										"startIndex": 1, "endIndex": 40,
+										"table": map[string]any{
+											"rows": 2, "columns": 2,
+											"tableRows": []map[string]any{
+												{"tableCells": []map[string]any{
+													{"startIndex": 3, "content": []map[string]any{{"startIndex": 4, "endIndex": 5}}},
+													{"startIndex": 6, "content": []map[string]any{{"startIndex": 7, "endIndex": 8}}},
+												}},
+												{"tableCells": []map[string]any{
+													{"startIndex": 10, "content": []map[string]any{{"startIndex": 11, "endIndex": 12}}},
+													{"startIndex": 13, "content": []map[string]any{{"startIndex": 14, "endIndex": 15}}},
+												}},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, ":batchUpdate"):
+			batchCalls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if batchCalls == 2 {
+				pass2WriteControl, _ = body["writeControl"].(map[string]any)
+			}
+			// Omit writeControl in both responses to verify fallback to postDoc.RevisionId.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId": "doc-tbl-nowc",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := testClient(t, srv)
+	res, err := cl.Update(context.Background(), "doc-tbl-nowc", "", "", "| A | B |\n| --- | --- |\n| 1 | 2 |", false, "", false)
+	if err != nil {
+		t.Fatalf("Update with table: %v", err)
+	}
+	if batchCalls != 2 {
+		t.Fatalf("batchCalls = %d, want 2", batchCalls)
+	}
+	if pass2WriteControl == nil || pass2WriteControl["requiredRevisionId"] != "rev-11" {
+		t.Fatalf("Pass 2 writeControl = %+v, want requiredRevisionId=rev-11", pass2WriteControl)
+	}
+	if res.RevisionID != "rev-11" {
+		t.Fatalf("res.RevisionID = %q, want %q", res.RevisionID, "rev-11")
+	}
+}

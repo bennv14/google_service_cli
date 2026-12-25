@@ -83,6 +83,31 @@ func TestParseDocRef(t *testing.T) {
 			raw:     "bad?id=1",
 			wantErr: true,
 		},
+		{
+			name:    "dot raw id rejected",
+			raw:     ".",
+			wantErr: true,
+		},
+		{
+			name:    "dot-dot raw id rejected",
+			raw:     "..",
+			wantErr: true,
+		},
+		{
+			name:    "dot-dot in url path rejected",
+			raw:     "https://docs.google.com/document/d/../edit",
+			wantErr: true,
+		},
+		{
+			name:    "ftp scheme rejected",
+			raw:     "ftp://docs.google.com/document/d/1AbC/edit",
+			wantErr: true,
+		},
+		{
+			name:    "file scheme rejected",
+			raw:     "file://docs.google.com/document/d/1AbC/edit",
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range tests {

@@ -717,10 +717,12 @@ gsvc docs replace <doc> "v1" "v2" --match-case --tab "Overview"
 
 # Replace full tab content (aliases: write, set) with revision & non-Markdown safety guards
 gsvc docs update <doc> -f ./updated.md
+gsvc docs update <doc> -f ./updated.md --revision <id>
 gsvc docs update <doc> -f ./updated.md --force
 
 # Clear tab body while keeping document and tabs intact
 gsvc docs clear <doc>
+gsvc docs clear <doc> --revision <id>
 ```
 
 ### `docs section` (alias `sec`)

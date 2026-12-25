@@ -116,7 +116,7 @@ func (i DocumentInfo) Text(w io.Writer) error {
 		return err
 	}
 	for _, tab := range i.Tabs {
-		indent := strings.Repeat("  ", int(tab.NestingLevel))
+		indent := strings.Repeat("  ", max(0, int(tab.NestingLevel)))
 		if _, err := fmt.Fprintf(w, "%s- %s (ID: %s, Index: %d)\n", indent, tab.Title, tab.TabID, tab.Index); err != nil {
 			return err
 		}

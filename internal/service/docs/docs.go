@@ -163,19 +163,25 @@ func ExportDocument(ctx context.Context, exp Exporter, docID, format, outPath st
 	}
 
 	cleaned := CleanPath(outPath)
-	f, err := os.Create(cleaned)
+	dir := filepath.Dir(cleaned)
+	tmp, err := os.CreateTemp(dir, ".gsvc-export-*")
 	if err != nil {
-		return "", fmt.Errorf("failed to create output file %q: %w", cleaned, err)
+		return "", fmt.Errorf("failed to create temporary export file in %q: %w", dir, err)
 	}
+	tmpPath := tmp.Name()
 
-	if _, err := io.Copy(f, rc); err != nil {
-		_ = f.Close()
-		_ = os.Remove(cleaned)
+	if _, err := io.Copy(tmp, rc); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("failed to write exported file %q: %w", cleaned, err)
 	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(cleaned)
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("failed to close exported file %q: %w", cleaned, err)
+	}
+	if err := os.Rename(tmpPath, cleaned); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("failed to finalize exported file %q: %w", cleaned, err)
 	}
 	return resolvedFmt, nil
 }
@@ -307,7 +313,11 @@ func (c *Client) executeCompiledWrite(
 	if err != nil {
 		return "", 0, err
 	}
-	revID = extractRevisionID(res1, fallbackRevision)
+	res1Rev := extractRevisionID(res1, "")
+	revID = res1Rev
+	if revID == "" {
+		revID = fallbackRevision
+	}
 
 	if len(compiled.Tables) == 0 {
 		return revID, insertedLen, nil
@@ -317,6 +327,9 @@ func (c *Client) executeCompiledWrite(
 	postDoc, err := c.GetDocument(ctx, docID)
 	if err != nil {
 		return revID, insertedLen, err
+	}
+	if res1Rev == "" && postDoc.RevisionId != "" {
+		revID = postDoc.RevisionId
 	}
 	postTab, err := ResolveTab(postDoc, tabID, "")
 	if err != nil {
@@ -331,7 +344,11 @@ func (c *Client) executeCompiledWrite(
 	}
 	pass2Rev := ""
 	if requiredRevision != "" {
-		pass2Rev = revID
+		if res1Rev != "" {
+			pass2Rev = res1Rev
+		} else {
+			pass2Rev = postDoc.RevisionId
+		}
 	}
 	res2, err := c.batchUpdate(ctx, docID, pass2Reqs, pass2Rev)
 	if err != nil {
@@ -735,7 +752,7 @@ func (c *Client) applySectionReplace(ctx context.Context, docID string, tab *Res
 			},
 		})
 	}
-	if bounds.End == bodyLimit && (hasBulletAtIndex(tab.Body, bounds.Start) || hasBulletAtIndex(tab.Body, bodyLimit)) {
+	if bounds.Start < bounds.End && bounds.End == bodyLimit && (hasBulletAtIndex(tab.Body, bounds.Start) || hasBulletAtIndex(tab.Body, bodyLimit)) {
 		prefix = append(prefix, &docsapi.Request{
 			DeleteParagraphBullets: &docsapi.DeleteParagraphBulletsRequest{
 				Range: &docsapi.Range{StartIndex: bounds.Start, EndIndex: bounds.Start + 1, TabId: tab.TabID},
