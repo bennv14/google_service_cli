@@ -33,6 +33,7 @@ var OAuthScopes = []string{ScopeDocuments, ScopeReadonly, ScopeDriveReadonly}
 type NonMarkdownGuardError struct {
 	Report    NonMarkdownReport
 	IsSection bool
+	ForEdit   bool
 }
 
 func (e *NonMarkdownGuardError) Error() string {
@@ -41,6 +42,8 @@ func (e *NonMarkdownGuardError) Error() string {
 	if e.IsSection {
 		scope = "target section"
 		hint = "pass --force to overwrite anyway"
+	} else if e.ForEdit {
+		hint = "pass --force to overwrite anyway, or use 'gsvc docs edit <doc> --section <heading>' to edit a clean section"
 	}
 	return fmt.Sprintf("refusing to overwrite %s containing %d non-Markdown element(s) (%s): %s",
 		scope, e.Report.Total, e.Report.Summary(), hint)
@@ -282,9 +285,10 @@ func clearTabRequests(tab *ResolvedTab) []*docsapi.Request {
 		UpdateParagraphStyle: &docsapi.UpdateParagraphStyleRequest{
 			Range:          &docsapi.Range{StartIndex: 1, EndIndex: 2, TabId: tab.TabID},
 			ParagraphStyle: &docsapi.ParagraphStyle{NamedStyleType: "NORMAL_TEXT"},
-			Fields:         "namedStyleType",
+			Fields:         "namedStyleType,indentStart,borderLeft,borderBottom",
 		},
 	})
+	reqs = append(reqs, makeBaselineTextStyleResetRequest(1, 2, tab.TabID))
 	return reqs
 }
 
@@ -299,6 +303,7 @@ func (c *Client) executeCompiledWrite(
 	opts BuildOpts,
 	requiredRevision string,
 	fallbackRevision string,
+	skipPass2Rev bool,
 ) (revID string, insertedLen int64, err error) {
 	pass1, insertedLen := BuildPass1Requests(compiled, baseIndex, opts)
 	allPass1 := make([]*docsapi.Request, 0, len(prefixReqs)+len(pass1))
@@ -343,11 +348,13 @@ func (c *Client) executeCompiledWrite(
 		return revID, insertedLen, nil
 	}
 	pass2Rev := ""
-	if requiredRevision != "" {
-		if res1Rev != "" {
+	if !skipPass2Rev {
+		if requiredRevision != "" && res1Rev != "" {
 			pass2Rev = res1Rev
-		} else {
+		} else if postDoc.RevisionId != "" {
 			pass2Rev = postDoc.RevisionId
+		} else {
+			pass2Rev = res1Rev
 		}
 	}
 	res2, err := c.batchUpdate(ctx, docID, pass2Reqs, pass2Rev)
@@ -373,10 +380,11 @@ func (c *Client) Create(ctx context.Context, title, content string, plain bool) 
 		compiled := compileInput(content, plain)
 		revID, _, err = c.executeCompiledWrite(
 			ctx, created.DocumentId, "", nil, compiled, 1, 0,
-			BuildOpts{}, "", revID,
+			BuildOpts{}, "", revID, false,
 		)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("created document %s (%s) but failed to write initial content: %w",
+				created.DocumentId, docURL(created.DocumentId), err)
 		}
 	}
 
@@ -482,8 +490,9 @@ func (c *Client) Append(ctx context.Context, docID, tabFlag, urlTabID, content s
 		BuildOpts{
 			TabID:          tab.TabID,
 			LeadingNewline: needsLeadingNewline(tab.Body),
+			ClearBullets:   hasBulletAtIndex(tab.Body, insertIdx),
 		},
-		"", doc.RevisionId,
+		"", doc.RevisionId, false,
 	)
 	if err != nil {
 		return nil, err
@@ -522,9 +531,11 @@ func (c *Client) Insert(ctx context.Context, docID, tabFlag, urlTabID, at, conte
 	case "start":
 		insertIdx = 1
 		opts.TrailingNewline = bodyEnd > 2
+		opts.ClearBullets = hasBulletAtIndex(tab.Body, 1)
 	case "end":
 		insertIdx = maxValidIdx
 		opts.LeadingNewline = needsLeadingNewline(tab.Body)
+		opts.ClearBullets = hasBulletAtIndex(tab.Body, maxValidIdx)
 	case "index":
 		if explicitIdx < 1 || explicitIdx > maxValidIdx {
 			return nil, fmt.Errorf("index %d out of range for tab body (valid range: 1..%d)", explicitIdx, maxValidIdx)
@@ -536,7 +547,7 @@ func (c *Client) Insert(ctx context.Context, docID, tabFlag, urlTabID, at, conte
 	preTables := countTablesBefore(tab.Body, insertIdx)
 	revID, insertedLen, err := c.executeCompiledWrite(
 		ctx, docID, tab.TabID, nil, compiled, insertIdx, preTables,
-		opts, "", doc.RevisionId,
+		opts, "", doc.RevisionId, false,
 	)
 	if err != nil {
 		return nil, err
@@ -632,16 +643,16 @@ func (c *Client) Update(ctx context.Context, docID, tabFlag, urlTabID, content s
 			requiredRev = doc.RevisionId
 		}
 	}
-	return c.applyTabUpdate(ctx, docID, tab, content, plain, requiredRev)
+	return c.applyTabUpdate(ctx, docID, tab, content, plain, requiredRev, force)
 }
 
-func (c *Client) applyTabUpdate(ctx context.Context, docID string, tab *ResolvedTab, content string, plain bool, requiredRevision string) (*WriteResult, error) {
+func (c *Client) applyTabUpdate(ctx context.Context, docID string, tab *ResolvedTab, content string, plain bool, requiredRevision string, force bool) (*WriteResult, error) {
 	prefix := clearTabRequests(tab)
 
 	compiled := compileInput(content, plain)
 	revID, insertedLen, err := c.executeCompiledWrite(
 		ctx, docID, tab.TabID, prefix, compiled, 1, 0,
-		BuildOpts{TabID: tab.TabID}, requiredRevision, requiredRevision,
+		BuildOpts{TabID: tab.TabID}, requiredRevision, requiredRevision, force,
 	)
 	if err != nil {
 		return nil, err
@@ -664,14 +675,6 @@ func (c *Client) Clear(ctx context.Context, docID, tabFlag, urlTabID, revisionFl
 	tab, err := ResolveTab(doc, tabFlag, urlTabID)
 	if err != nil {
 		return nil, err
-	}
-	if tab.BodyEndIndex() <= 2 {
-		return &WriteResult{
-			DocumentID: docID,
-			TabID:      tab.TabID,
-			Action:     "cleared",
-			RevisionID: doc.RevisionId,
-		}, nil
 	}
 
 	reqs := clearTabRequests(tab)
@@ -737,10 +740,10 @@ func (c *Client) ReplaceSection(ctx context.Context, docID, tabFlag, urlTabID, h
 			requiredRev = doc.RevisionId
 		}
 	}
-	return c.applySectionReplace(ctx, docID, tab, sec, includeHeading, content, plain, requiredRev)
+	return c.applySectionReplace(ctx, docID, tab, sec, includeHeading, content, plain, requiredRev, force)
 }
 
-func (c *Client) applySectionReplace(ctx context.Context, docID string, tab *ResolvedTab, sec SectionInfo, includeHeading bool, content string, plain bool, requiredRevision string) (*WriteResult, error) {
+func (c *Client) applySectionReplace(ctx context.Context, docID string, tab *ResolvedTab, sec SectionInfo, includeHeading bool, content string, plain bool, requiredRevision string, force bool) (*WriteResult, error) {
 	bodyLimit := max(int64(1), tab.BodyEndIndex()-1)
 	bounds := sectionRange(sec, includeHeading)
 
@@ -768,6 +771,9 @@ func (c *Client) applySectionReplace(ctx context.Context, docID string, tab *Res
 	// so replacement starts on a new paragraph below the heading.
 	leadingNL := !includeHeading && sec.HeadingEndIndex > sec.BodyStartIndex && hasContent
 	trailingNL := bounds.End < bodyLimit && hasContent
+	clearBullets := (bounds.End < bodyLimit && hasBulletAtIndex(tab.Body, bounds.End)) ||
+		(leadingNL && hasBulletAtIndex(tab.Body, bounds.Start)) ||
+		(bounds.Start == bounds.End && !leadingNL && hasBulletAtIndex(tab.Body, bounds.Start))
 
 	preTables := countTablesBefore(tab.Body, bounds.Start)
 	revID, insertedLen, err := c.executeCompiledWrite(
@@ -776,8 +782,9 @@ func (c *Client) applySectionReplace(ctx context.Context, docID string, tab *Res
 			TabID:           tab.TabID,
 			LeadingNewline:  leadingNL,
 			TrailingNewline: trailingNL,
+			ClearBullets:    clearBullets,
 		},
-		requiredRevision, requiredRevision,
+		requiredRevision, requiredRevision, force,
 	)
 	if err != nil {
 		return nil, err
@@ -809,7 +816,10 @@ func (c *Client) AppendSection(ctx context.Context, docID, tabFlag, urlTabID, he
 
 	bodyLimit := max(int64(1), tab.BodyEndIndex()-1)
 	compiled := compileInput(content, plain)
-	opts := BuildOpts{TabID: tab.TabID}
+	opts := BuildOpts{
+		TabID:        tab.TabID,
+		ClearBullets: hasBulletAtIndex(tab.Body, sec.EndIndex),
+	}
 	if sec.EndIndex < bodyLimit {
 		opts.TrailingNewline = true
 	} else {
@@ -819,7 +829,7 @@ func (c *Client) AppendSection(ctx context.Context, docID, tabFlag, urlTabID, he
 	preTables := countTablesBefore(tab.Body, sec.EndIndex)
 	revID, insertedLen, err := c.executeCompiledWrite(
 		ctx, docID, tab.TabID, nil, compiled, sec.EndIndex, preTables,
-		opts, "", doc.RevisionId,
+		opts, "", doc.RevisionId, false,
 	)
 	if err != nil {
 		return nil, err

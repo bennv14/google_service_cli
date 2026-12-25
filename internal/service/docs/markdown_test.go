@@ -374,3 +374,187 @@ func TestBuildPass1IntraListTableWithNestedItem(t *testing.T) {
 		t.Fatalf("InsertTable index = %d, want %d (raw offset=%d minus 1 removed tab)", tableIdx, wantTableIdx, tblOffset)
 	}
 }
+
+func TestCompileMarkdownTableAnchorBeforeHeadingAndList(t *testing.T) {
+	cases := []struct {
+		name      string
+		src       string
+		wantNext  string
+		checkList bool
+	}{
+		{
+			name:     "heading table heading",
+			src:      "# Title\n\n| A |\n| - |\n| 1 |\n\n## Section\n",
+			wantNext: "HEADING_2",
+		},
+		{
+			name:     "table first before heading",
+			src:      "| A |\n| - |\n| 1 |\n\n## Section\n",
+			wantNext: "HEADING_2",
+		},
+		{
+			name:      "table before bullet list",
+			src:       "| A |\n| - |\n| 1 |\n\n- Item 1\n",
+			checkList: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := CompileMarkdown(tc.src)
+			if len(c.Tables) != 1 {
+				t.Fatalf("expected 1 table, got %+v", c.Tables)
+			}
+			tblOffset := c.Tables[0].InsertOffset
+
+			// Table must have its own dedicated NORMAL_TEXT anchor paragraph at [tblOffset, tblOffset].
+			var foundAnchor bool
+			for _, ps := range c.ParagraphStyles {
+				if ps.StartOffset == tblOffset && ps.EndOffset == tblOffset && ps.NamedStyleType == "NORMAL_TEXT" {
+					foundAnchor = true
+				}
+				if tc.wantNext != "" && ps.NamedStyleType == tc.wantNext {
+					if ps.StartOffset <= tblOffset {
+						t.Fatalf("following %s starts at %d <= table InsertOffset %d (would split heading)", tc.wantNext, ps.StartOffset, tblOffset)
+					}
+				}
+			}
+			if !foundAnchor {
+				t.Fatalf("missing NORMAL_TEXT anchor ParagraphStyle at offset %d; styles=%+v", tblOffset, c.ParagraphStyles)
+			}
+			if tc.checkList {
+				if len(c.Lists) != 1 || c.Lists[0].StartOffset <= tblOffset {
+					t.Fatalf("following list starts at %+v <= table InsertOffset %d (would split bullet)", c.Lists, tblOffset)
+				}
+			}
+		})
+	}
+
+	// Table-only input inserted before another heading (TrailingNewline=true) must reset
+	// its anchor paragraph to NORMAL_TEXT so it does not inherit the next heading's style.
+	tableOnly := CompileMarkdown("| A |\n| - |\n| 1 |\n")
+	reqs, n := BuildPass1Requests(tableOnly, 10, BuildOpts{TabID: "t.0", TrailingNewline: true})
+	if n != 1 {
+		t.Fatalf("table-only TrailingNewline insertedLen = %d, want 1", n)
+	}
+	var foundAnchorStyle, foundTable bool
+	for _, r := range reqs {
+		if r.UpdateParagraphStyle != nil &&
+			r.UpdateParagraphStyle.Range.StartIndex == 10 &&
+			r.UpdateParagraphStyle.Range.EndIndex == 11 &&
+			r.UpdateParagraphStyle.ParagraphStyle.NamedStyleType == "NORMAL_TEXT" {
+			foundAnchorStyle = true
+		}
+		if r.InsertTable != nil && r.InsertTable.Location.Index == 10 {
+			foundTable = true
+		}
+	}
+	if !foundAnchorStyle || !foundTable {
+		t.Fatalf("expected NORMAL_TEXT anchor [10,11) and InsertTable at 10; reqs=%+v", reqs)
+	}
+}
+
+func TestMakeParagraphStyleAlwaysClearsBordersAndIndent(t *testing.T) {
+	compiled := CompileMarkdown("Plain paragraph\n\n# Heading\n")
+	reqs, _ := BuildPass1Requests(compiled, 1, BuildOpts{TabID: "t.0"})
+	var styleCount int
+	for _, r := range reqs {
+		if r.UpdateParagraphStyle == nil {
+			continue
+		}
+		styleCount++
+		fields := r.UpdateParagraphStyle.Fields
+		for _, want := range []string{"namedStyleType", "indentStart", "borderLeft", "borderBottom"} {
+			if !containsCSVField(fields, want) {
+				t.Fatalf("UpdateParagraphStyle.Fields = %q, missing %q", fields, want)
+			}
+		}
+		ps := r.UpdateParagraphStyle.ParagraphStyle
+		if ps.IndentStart != nil || ps.BorderLeft != nil || ps.BorderBottom != nil {
+			t.Fatalf("expected nil indent/borders on normal/heading paragraph, got %+v", ps)
+		}
+	}
+	if styleCount != 2 {
+		t.Fatalf("expected 2 UpdateParagraphStyle requests, got %d", styleCount)
+	}
+}
+
+func containsCSVField(fields, want string) bool {
+	for _, part := range splitComma(fields) {
+		if part == want {
+			return true
+		}
+	}
+	return false
+}
+
+func splitComma(s string) []string {
+	var out []string
+	start := 0
+	for i := 0; i <= len(s); i++ {
+		if i == len(s) || s[i] == ',' {
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	return out
+}
+
+func TestCompileMarkdownGFMTaskListCheckboxes(t *testing.T) {
+	src := "- [ ] Todo item\n- [x] Done item\n- [X] Upper done\n- [ ]\n"
+	c := CompileMarkdown(src)
+	want := "[ ] Todo item\n[x] Done item\n[x] Upper done\n[ ]"
+	if c.Text != want {
+		t.Fatalf("task list Text = %q, want %q", c.Text, want)
+	}
+	if len(c.Lists) != 1 {
+		t.Fatalf("expected 1 ListSpan, got %+v", c.Lists)
+	}
+}
+
+func TestBuildPass1EmptyWithLeadingNewlineReturnsNoOps(t *testing.T) {
+	empty := CompileMarkdown("   \n\t\n")
+	reqs, n := BuildPass1Requests(empty, 12, BuildOpts{TabID: "t.0", LeadingNewline: true})
+	if len(reqs) != 0 || n != 0 {
+		t.Fatalf("empty BuildPass1Requests(LeadingNewline:true) = (%d reqs, %d len), want (0, 0)", len(reqs), n)
+	}
+}
+
+func TestBuildPass1ClearBulletsAndBaselineTextStyleReset(t *testing.T) {
+	compiled := CompileMarkdown("Plain **bold** text")
+	reqs, _ := BuildPass1Requests(compiled, 10, BuildOpts{
+		TabID:          "t.0",
+		LeadingNewline: true,
+		ClearBullets:   true,
+	})
+	var (
+		delBulletIdx     = -1
+		baselineResetIdx = -1
+		boldStyleIdx     = -1
+	)
+	for i, r := range reqs {
+		if r.DeleteParagraphBullets != nil {
+			delBulletIdx = i
+			rng := r.DeleteParagraphBullets.Range
+			if rng.StartIndex != 11 || rng.EndIndex != 11+compiled.UTF16Length+1 {
+				t.Fatalf("DeleteParagraphBullets range = [%d, %d), want [11, %d)", rng.StartIndex, rng.EndIndex, 11+compiled.UTF16Length+1)
+			}
+		}
+		if r.UpdateTextStyle != nil {
+			if r.UpdateTextStyle.TextStyle != nil && !r.UpdateTextStyle.TextStyle.Bold &&
+				r.UpdateTextStyle.Range.StartIndex == 11 &&
+				r.UpdateTextStyle.Range.EndIndex == 11+compiled.UTF16Length {
+				baselineResetIdx = i
+			}
+			if r.UpdateTextStyle.TextStyle != nil && r.UpdateTextStyle.TextStyle.Bold {
+				boldStyleIdx = i
+			}
+		}
+	}
+	if delBulletIdx <= 0 {
+		t.Fatalf("expected DeleteParagraphBullets after InsertText, reqs=%+v", reqs)
+	}
+	if baselineResetIdx < 0 || boldStyleIdx < 0 || baselineResetIdx >= boldStyleIdx {
+		t.Fatalf("expected baseline UpdateTextStyle reset (%d) before bold span (%d)", baselineResetIdx, boldStyleIdx)
+	}
+}

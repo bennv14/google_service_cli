@@ -186,7 +186,13 @@ func TestReadFlagValidation(t *testing.T) {
 		{[]string{"read", "doc-1", "--format", "yaml"}, "invalid --format"},
 		{[]string{"read", "doc-1", "--include-heading"}, "--include-heading requires --section"},
 		{[]string{"read", "doc-1", "--index", "-1"}, "--index must be >= 1"},
+		{[]string{"read", "doc-1", "--index", "0"}, "--index must be >= 1"},
+		{[]string{"read", "doc-1", "--section", "Intro", "--index", "0"}, "--index must be >= 1"},
 		{[]string{"read", "doc-1", "--index", "1"}, "--index requires --section"},
+		{[]string{"section", "read", "doc-1", "Intro", "--index", "0"}, "--index must be >= 1"},
+		{[]string{"section", "replace", "doc-1", "Intro", "--index", "0", "hi"}, "--index must be >= 1"},
+		{[]string{"section", "append", "doc-1", "Intro", "--index", "0", "hi"}, "--index must be >= 1"},
+		{[]string{"edit", "doc-1", "--section", "Intro", "--index", "0"}, "--index must be >= 1"},
 	}
 
 	for _, tc := range cases {
@@ -414,6 +420,8 @@ func TestLocalValidationBeforeAuth(t *testing.T) {
 		{"update", "doc-1", "--revision", "r1", "--force", "hi"},
 		{"update", "doc-1"},
 		{"edit", "doc-1", "--include-heading"},
+		{"edit", "doc-1", "--index", "0"},
+		{"section", "read", "doc-1", "Intro", "--index", "0"},
 	}
 
 	for _, args := range invalidInvocations {
@@ -424,6 +432,70 @@ func TestLocalValidationBeforeAuth(t *testing.T) {
 		cmd.SetArgs(args)
 		if err := cmd.ExecuteContext(context.Background()); err == nil {
 			t.Fatalf("expected validation error for %v", args)
+		}
+	}
+}
+
+func TestNonMarkdownGuardDoesNotDuplicateStderrWarning(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/documents/doc-img" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId": "doc-img",
+				"title":      "With Image",
+				"revisionId": "rev-1",
+				"tabs": []map[string]any{
+					{
+						"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+						"documentTab": map[string]any{
+							"body": map[string]any{
+								"content": []map[string]any{
+									{
+										"startIndex": 1, "endIndex": 7,
+										"paragraph": map[string]any{
+											"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1"},
+											"elements":       []map[string]any{{"textRun": map[string]any{"content": "Intro\n"}}},
+										},
+									},
+									{
+										"startIndex": 7, "endIndex": 10,
+										"paragraph": map[string]any{
+											"elements": []map[string]any{
+												{"inlineObjectElement": map[string]any{"inlineObjectId": "img-1"}},
+												{"textRun": map[string]any{"content": "\n"}},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	defer func() { testClientOpts = nil }()
+
+	for _, args := range [][]string{
+		{"update", "doc-img", "new text"},
+		{"section", "replace", "doc-img", "Intro", "new text"},
+	} {
+		var outBuf, errBuf bytes.Buffer
+		deps := setupTestDeps(srv, "json", true, &outBuf)
+		cmd := New().Command(deps)
+		cmd.SilenceErrors = true
+		cmd.SilenceUsage = true
+		cmd.SetOut(&outBuf)
+		cmd.SetErr(&errBuf)
+		cmd.SetArgs(args)
+		err := cmd.ExecuteContext(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "inline image/object") {
+			t.Fatalf("args %v: expected NonMarkdownGuardError, got %v", args, err)
+		}
+		if errBuf.Len() != 0 {
+			t.Fatalf("args %v: expected empty stderr (no duplicate warning before root error print), got %q", args, errBuf.String())
 		}
 	}
 }

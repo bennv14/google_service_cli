@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -122,5 +123,34 @@ func TestResolveSectionDisambiguation(t *testing.T) {
 	rFull := sectionRange(got, true)
 	if rFull.Start != 111 || rFull.End != 140 {
 		t.Fatalf("full range = %+v, want {111 140}", rFull)
+	}
+}
+
+func TestExtractSectionsEmptyReturnsNonNilJSONArray(t *testing.T) {
+	if got := ExtractSections(nil); got == nil || len(got) != 0 {
+		t.Fatalf("ExtractSections(nil) = %#v, want non-nil empty slice", got)
+	}
+	body := &docsapi.Body{Content: []*docsapi.StructuralElement{makeParaElem(1, 6, "Text\n")}}
+	secs := ExtractSections(body)
+	if secs == nil || len(secs) != 0 {
+		t.Fatalf("ExtractSections(no headings) = %#v, want non-nil empty slice", secs)
+	}
+	raw, err := json.Marshal(SectionList{DocumentID: "doc-1", TabID: "t.0", Sections: secs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"sections":[]`) {
+		t.Fatalf("expected JSON empty array, got: %s", string(raw))
+	}
+}
+
+func TestResolveSectionHeadingContainingAngleBracket(t *testing.T) {
+	secs := []SectionInfo{
+		{Index: 1, Level: 1, Title: "Root", Path: "Root", HeadingStartIndex: 1, HeadingEndIndex: 6, BodyStartIndex: 6, EndIndex: 40},
+		{Index: 2, Level: 2, Title: "A > B", Path: "Root > A > B", HeadingStartIndex: 6, HeadingEndIndex: 12, BodyStartIndex: 12, EndIndex: 40},
+	}
+	got, err := ResolveSection(secs, "A > B", 0)
+	if err != nil || got.Index != 2 {
+		t.Fatalf("ResolveSection(%q) = (%+v, %v), want Index 2", "A > B", got, err)
 	}
 }

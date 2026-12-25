@@ -53,7 +53,7 @@ func paragraphPlainTitle(p *docsapi.Paragraph) string {
 // hierarchical paths and UTF-16 section boundaries.
 func ExtractSections(body *docsapi.Body) []SectionInfo {
 	if body == nil || len(body.Content) == 0 {
-		return nil
+		return []SectionInfo{}
 	}
 
 	bodyLimit := max(int64(1), bodyEndIndex(body)-1)
@@ -62,10 +62,8 @@ func ExtractSections(body *docsapi.Body) []SectionInfo {
 		level int
 		title string
 	}
-	var (
-		stack    []stackEntry
-		sections []SectionInfo
-	)
+	var stack []stackEntry
+	sections := []SectionInfo{}
 
 	for _, elem := range body.Content {
 		if elem.Paragraph == nil {
@@ -140,6 +138,13 @@ func ResolveSection(sections []SectionInfo, query string, index int) (SectionInf
 		for _, s := range sections {
 			if strings.EqualFold(s.Path, norm) {
 				matches = append(matches, s)
+			}
+		}
+		if len(matches) == 0 {
+			for _, s := range sections {
+				if strings.EqualFold(s.Title, q) {
+					matches = append(matches, s)
+				}
 			}
 		}
 	} else {

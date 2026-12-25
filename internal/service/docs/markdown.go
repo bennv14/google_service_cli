@@ -87,6 +87,7 @@ type BuildOpts struct {
 	TabID           string
 	LeadingNewline  bool
 	TrailingNewline bool
+	ClearBullets    bool
 }
 
 // CompilePlainText wraps literal unformatted text into a CompiledDoc.
@@ -147,15 +148,14 @@ func (s inlineStyle) hasAny() bool {
 }
 
 type mdCompiler struct {
-	source       []byte
-	buf          strings.Builder
-	offset       int64
-	hasBlocks    bool
-	prevWasTable bool
-	textStyles   []TextStyleSpan
-	paraStyles   []ParagraphStyleSpan
-	lists        []ListSpan
-	tables       []CompiledTable
+	source     []byte
+	buf        strings.Builder
+	offset     int64
+	hasBlocks  bool
+	textStyles []TextStyleSpan
+	paraStyles []ParagraphStyleSpan
+	lists      []ListSpan
+	tables     []CompiledTable
 }
 
 func (c *mdCompiler) writeStr(s string) {
@@ -167,11 +167,10 @@ func (c *mdCompiler) writeStr(s string) {
 }
 
 func (c *mdCompiler) startNonTableBlock() {
-	if c.hasBlocks && !c.prevWasTable {
+	if c.hasBlocks {
 		c.writeStr("\n")
 	}
 	c.hasBlocks = true
-	c.prevWasTable = false
 }
 
 func (c *mdCompiler) compileBlock(n ast.Node, inBlockquote bool) {
@@ -348,13 +347,6 @@ func (c *mdCompiler) compileTopList(listNode *ast.List, inBlockquote bool) {
 }
 
 func (c *mdCompiler) compileTable(tbl *extast.Table) {
-	if c.hasBlocks {
-		// Always separate from previous block (including a preceding table).
-		c.writeStr("\n")
-	}
-	c.hasBlocks = true
-	c.prevWasTable = true
-
 	var (
 		rows    [][]CompiledCell
 		maxCols int
@@ -390,8 +382,22 @@ func (c *mdCompiler) compileTable(tbl *extast.Table) {
 			rows[i] = append(rows[i], CompiledCell{IsHeader: i == 0})
 		}
 	}
+
+	if c.hasBlocks {
+		// Always separate from previous block (including a preceding table).
+		c.writeStr("\n")
+	}
+	c.hasBlocks = true
+	anchorOffset := c.offset
+	// Give every table its own NORMAL_TEXT anchor paragraph so InsertTable
+	// never splits a following heading or bulleted paragraph.
+	c.paraStyles = append(c.paraStyles, ParagraphStyleSpan{
+		StartOffset:    anchorOffset,
+		EndOffset:      anchorOffset,
+		NamedStyleType: "NORMAL_TEXT",
+	})
 	c.tables = append(c.tables, CompiledTable{
-		InsertOffset: c.offset,
+		InsertOffset: anchorOffset,
 		Rows:         int64(len(rows)),
 		Cols:         int64(maxCols),
 		Cells:        rows,
@@ -431,6 +437,16 @@ func (c *mdCompiler) compileInlineChildren(parent ast.Node, style inlineStyle) {
 			next := style
 			next.strikethrough = true
 			c.compileInlineChildren(node, next)
+
+		case *extast.TaskCheckBox:
+			label := "[ ]"
+			if node.IsChecked {
+				label = "[x]"
+			}
+			if node.NextSibling() != nil {
+				label += " "
+			}
+			c.emitStyled(label, style)
 
 		case *ast.Link:
 			next := style
@@ -549,11 +565,20 @@ func makeTextStyleRequest(startIdx, endIdx int64, tabID string, span TextStyleSp
 	}
 }
 
+func makeBaselineTextStyleResetRequest(startIdx, endIdx int64, tabID string) *docsapi.Request {
+	return &docsapi.Request{
+		UpdateTextStyle: &docsapi.UpdateTextStyleRequest{
+			Range:     &docsapi.Range{StartIndex: startIdx, EndIndex: endIdx, TabId: tabID},
+			TextStyle: &docsapi.TextStyle{},
+			Fields:    "bold,italic,strikethrough,weightedFontFamily,backgroundColor,foregroundColor,link",
+		},
+	}
+}
+
 func makeParagraphStyleRequest(startIdx, endIdx int64, tabID string, span ParagraphStyleSpan) *docsapi.Request {
 	ps := &docsapi.ParagraphStyle{
 		NamedStyleType: span.NamedStyleType,
 	}
-	fields := []string{"namedStyleType"}
 	if span.Blockquote {
 		ps.IndentStart = &docsapi.Dimension{Magnitude: 18, Unit: "PT"}
 		ps.BorderLeft = &docsapi.ParagraphBorder{
@@ -562,10 +587,8 @@ func makeParagraphStyleRequest(startIdx, endIdx int64, tabID string, span Paragr
 			Padding:   &docsapi.Dimension{Magnitude: 8, Unit: "PT"},
 			DashStyle: "SOLID",
 		}
-		fields = append(fields, "indentStart", "borderLeft")
 	} else if span.CodeBlock {
 		ps.IndentStart = &docsapi.Dimension{Magnitude: 18, Unit: "PT"}
-		fields = append(fields, "indentStart")
 	}
 	if span.HorizontalRule {
 		ps.BorderBottom = &docsapi.ParagraphBorder{
@@ -574,23 +597,27 @@ func makeParagraphStyleRequest(startIdx, endIdx int64, tabID string, span Paragr
 			Padding:   &docsapi.Dimension{Magnitude: 4, Unit: "PT"},
 			DashStyle: "SOLID",
 		}
-		fields = append(fields, "borderBottom")
 	}
 	return &docsapi.Request{
 		UpdateParagraphStyle: &docsapi.UpdateParagraphStyleRequest{
 			Range:          &docsapi.Range{StartIndex: startIdx, EndIndex: endIdx, TabId: tabID},
 			ParagraphStyle: ps,
-			Fields:         strings.Join(fields, ","),
+			Fields:         "namedStyleType,indentStart,borderLeft,borderBottom",
 		},
 	}
 }
 
 // BuildPass1Requests emits Pass 1 requests in deterministic order:
 // 1. InsertText (if non-empty)
-// 2. UpdateTextStyle & UpdateParagraphStyle (pre-bullet UTF-16 ranges)
-// 3. CreateParagraphBullets in descending StartOffset order
-// 4. InsertTable in descending adjusted index order
+// 2. DeleteParagraphBullets (if ClearBullets is set on a bulleted insertion boundary)
+// 3. UpdateParagraphStyle & baseline/span UpdateTextStyle (pre-bullet UTF-16 ranges)
+// 4. CreateParagraphBullets in descending StartOffset order
+// 5. InsertTable in descending adjusted index order
 func BuildPass1Requests(compiled CompiledDoc, baseIndex int64, opts BuildOpts) ([]*docsapi.Request, int64) {
+	if compiled.Text == "" && len(compiled.ParagraphStyles) == 0 && len(compiled.Tables) == 0 {
+		return nil, 0
+	}
+
 	var fullText strings.Builder
 	contentBase := baseIndex
 	if opts.LeadingNewline {
@@ -598,7 +625,7 @@ func BuildPass1Requests(compiled CompiledDoc, baseIndex int64, opts BuildOpts) (
 		contentBase++
 	}
 	fullText.WriteString(compiled.Text)
-	if opts.TrailingNewline && (compiled.Text != "" || len(compiled.ParagraphStyles) > 0 || len(compiled.Tables) > 0) {
+	if opts.TrailingNewline {
 		fullText.WriteByte('\n')
 	}
 
@@ -615,14 +642,30 @@ func BuildPass1Requests(compiled CompiledDoc, baseIndex int64, opts BuildOpts) (
 		})
 	}
 
-	for _, span := range compiled.TextStyles {
-		if req := makeTextStyleRequest(contentBase+span.StartOffset, contentBase+span.EndOffset, opts.TabID, span); req != nil {
-			reqs = append(reqs, req)
-		}
+	if opts.ClearBullets {
+		reqs = append(reqs, &docsapi.Request{
+			DeleteParagraphBullets: &docsapi.DeleteParagraphBulletsRequest{
+				Range: &docsapi.Range{
+					StartIndex: contentBase,
+					EndIndex:   contentBase + compiled.UTF16Length + 1,
+					TabId:      opts.TabID,
+				},
+			},
+		})
 	}
 
 	for _, span := range compiled.ParagraphStyles {
 		reqs = append(reqs, makeParagraphStyleRequest(contentBase+span.StartOffset, contentBase+span.EndOffset+1, opts.TabID, span))
+	}
+
+	if compiled.UTF16Length > 0 {
+		reqs = append(reqs, makeBaselineTextStyleResetRequest(contentBase, contentBase+compiled.UTF16Length, opts.TabID))
+	}
+
+	for _, span := range compiled.TextStyles {
+		if req := makeTextStyleRequest(contentBase+span.StartOffset, contentBase+span.EndOffset, opts.TabID, span); req != nil {
+			reqs = append(reqs, req)
+		}
 	}
 
 	listsDesc := slices.Clone(compiled.Lists)

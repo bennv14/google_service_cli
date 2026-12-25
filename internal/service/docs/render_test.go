@@ -258,8 +258,8 @@ func TestRenderEdgeCasesAndReportSummary(t *testing.T) {
 	}
 
 	res := RenderTab(tab)
-	if !strings.Contains(res.Markdown, "> Line1  \nLine2") {
-		t.Fatalf("expected blockquote with soft break, got:\n%s", res.Markdown)
+	if !strings.Contains(res.Markdown, "> Line1  \n> Line2") {
+		t.Fatalf("expected blockquote with soft break and > prefix on continuation line, got:\n%s", res.Markdown)
 	}
 	if !strings.Contains(res.Text, "Line1\nLine2") {
 		t.Fatalf("expected plain text newline for \\v, got:\n%s", res.Text)
@@ -341,5 +341,60 @@ func TestRenderTableOrderedListsAndNestedTables(t *testing.T) {
 	}
 	if res.NonMarkdown.Total != 1 || res.NonMarkdown.Counts["nested table"] != 1 {
 		t.Fatalf("NonMarkdown = %+v, want Total=1 nested table=1", res.NonMarkdown)
+	}
+}
+
+func TestRenderCodeBlockRoundTripWithIndentationAndBackticks(t *testing.T) {
+	monoStyle := func() *docsapi.TextStyle {
+		return &docsapi.TextStyle{
+			WeightedFontFamily: &docsapi.WeightedFontFamily{FontFamily: "Roboto Mono"},
+		}
+	}
+	codePara := func(start, end int64, line string) *docsapi.StructuralElement {
+		return &docsapi.StructuralElement{
+			StartIndex: start,
+			EndIndex:   end,
+			Paragraph: &docsapi.Paragraph{
+				ParagraphStyle: &docsapi.ParagraphStyle{
+					NamedStyleType: "NORMAL_TEXT",
+					IndentStart:    &docsapi.Dimension{Magnitude: 18, Unit: "PT"},
+				},
+				Elements: []*docsapi.ParagraphElement{
+					{TextRun: &docsapi.TextRun{Content: line, TextStyle: monoStyle()}},
+				},
+			},
+		}
+	}
+
+	tab := &ResolvedTab{
+		TabID: "t.0",
+		Body: &docsapi.Body{
+			Content: []*docsapi.StructuralElement{
+				makeParaElem(1, 7, "Intro\n"),
+				codePara(7, 21, "func main() {\n"),
+				codePara(21, 43, "    fmt.Println(\"hi\")\n"),
+				codePara(43, 44, "\n"),
+				codePara(44, 59, "    // ```tick\n"),
+				codePara(59, 61, "}\n"),
+				makeParaElem(61, 67, "Outro\n"),
+			},
+		},
+	}
+
+	res := RenderTab(tab)
+	wantMD := "Intro\n\n````\nfunc main() {\n    fmt.Println(\"hi\")\n\n    // ```tick\n}\n````\n\nOutro"
+	if res.Markdown != wantMD {
+		t.Fatalf("code block Markdown mismatch:\ngot:\n%s\nwant:\n%s", res.Markdown, wantMD)
+	}
+	wantTxt := "Intro\n\nfunc main() {\n    fmt.Println(\"hi\")\n\n    // ```tick\n}\n\nOutro"
+	if res.Text != wantTxt {
+		t.Fatalf("code block PlainText mismatch:\ngot:\n%s\nwant:\n%s", res.Text, wantTxt)
+	}
+
+	// Round-trip back through CompileMarkdown must preserve exact indented code without literal backticks.
+	compiled := CompileMarkdown(res.Markdown)
+	wantCompiled := "Intro\nfunc main() {\n    fmt.Println(\"hi\")\n\n    // ```tick\n}\nOutro"
+	if compiled.Text != wantCompiled {
+		t.Fatalf("round-trip compiled.Text mismatch:\ngot:  %q\nwant: %q", compiled.Text, wantCompiled)
 	}
 }

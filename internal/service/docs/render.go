@@ -72,9 +72,24 @@ func RenderRange(tab *ResolvedTab, bounds *IndexRange) RenderResult {
 	}
 
 	var (
-		blocks []block
-		report NonMarkdownReport
+		blocks            []block
+		report            NonMarkdownReport
+		codeLines         []string
+		pendingBlankLines int
 	)
+
+	flushCodeBlock := func() {
+		if len(codeLines) == 0 {
+			pendingBlankLines = 0
+			return
+		}
+		blocks = append(blocks, block{
+			md:  wrapFencedCodeBlock(codeLines),
+			txt: strings.Join(codeLines, "\n"),
+		})
+		codeLines = nil
+		pendingBlankLines = 0
+	}
 
 	for _, elem := range tab.Body.Content {
 		if bounds != nil {
@@ -85,16 +100,32 @@ func RenderRange(tab *ResolvedTab, bounds *IndexRange) RenderResult {
 
 		switch {
 		case elem.TableOfContents != nil:
+			flushCodeBlock()
 			report.add("table of contents", 1)
 			blocks = append(blocks, block{md: "[table of contents]", txt: "[table of contents]"})
 
 		case elem.Table != nil:
+			flushCodeBlock()
 			mdTbl, txtTbl := renderTable(elem.Table, tab.Lists, &report)
 			if mdTbl != "" || txtTbl != "" {
 				blocks = append(blocks, block{md: mdTbl, txt: txtTbl})
 			}
 
 		case elem.Paragraph != nil:
+			if codeLine, isCode, isBlankIndented := classifyCodeBlockParagraph(elem.Paragraph); isCode {
+				if len(codeLines) > 0 && pendingBlankLines > 0 {
+					for range pendingBlankLines {
+						codeLines = append(codeLines, "")
+					}
+				}
+				pendingBlankLines = 0
+				codeLines = append(codeLines, codeLine)
+				continue
+			} else if isBlankIndented && len(codeLines) > 0 {
+				pendingBlankLines++
+				continue
+			}
+			flushCodeBlock()
 			mdLine, txtLine, isList, listID, ok := renderParagraph(elem.Paragraph, tab.Lists, &report)
 			if !ok {
 				continue
@@ -102,6 +133,7 @@ func RenderRange(tab *ResolvedTab, bounds *IndexRange) RenderResult {
 			blocks = append(blocks, block{md: mdLine, txt: txtLine, isList: isList, listID: listID})
 		}
 	}
+	flushCodeBlock()
 
 	var mdOut, txtOut strings.Builder
 	for i, b := range blocks {
@@ -232,7 +264,7 @@ func renderParagraph(p *docsapi.Paragraph, lists map[string]docsapi.List, report
 			return "# " + strings.TrimSpace(mdStr), strings.TrimSpace(txtStr), false, "", true
 		}
 		if hasVisibleBorderLeft(p.ParagraphStyle) {
-			return "> " + mdStr, txtStr, false, "", true
+			return "> " + strings.ReplaceAll(mdStr, "\n", "\n> "), txtStr, false, "", true
 		}
 	}
 
@@ -343,6 +375,66 @@ func hasVisibleBorderBottom(style *docsapi.ParagraphStyle) bool {
 
 func hasVisibleBorderLeft(style *docsapi.ParagraphStyle) bool {
 	return style != nil && style.BorderLeft != nil && style.BorderLeft.Width != nil && style.BorderLeft.Width.Magnitude > 0
+}
+
+func hasIndentStart(style *docsapi.ParagraphStyle) bool {
+	return style != nil && style.IndentStart != nil && style.IndentStart.Magnitude > 0
+}
+
+func classifyCodeBlockParagraph(p *docsapi.Paragraph) (line string, isCode bool, isBlankIndented bool) {
+	if p == nil || p.Bullet != nil || len(p.PositionedObjectIds) > 0 {
+		return "", false, false
+	}
+	if !hasIndentStart(p.ParagraphStyle) ||
+		headingLevel(p.ParagraphStyle) > 0 ||
+		p.ParagraphStyle.NamedStyleType == "TITLE" ||
+		hasVisibleBorderLeft(p.ParagraphStyle) ||
+		hasVisibleBorderBottom(p.ParagraphStyle) {
+		return "", false, false
+	}
+
+	var buf strings.Builder
+	hasText := false
+	for _, pe := range p.Elements {
+		if pe.TextRun == nil {
+			return "", false, false
+		}
+		raw := strings.TrimSuffix(pe.TextRun.Content, "\n")
+		if raw == "" {
+			continue
+		}
+		ts := pe.TextRun.TextStyle
+		if ts == nil || ts.WeightedFontFamily == nil || !isMonospaceFont(ts.WeightedFontFamily.FontFamily) {
+			return "", false, false
+		}
+		if ts.Link != nil && ts.Link.Url != "" {
+			return "", false, false
+		}
+		buf.WriteString(strings.ReplaceAll(raw, "\v", "\n"))
+		hasText = true
+	}
+	if !hasText {
+		return "", false, true
+	}
+	return buf.String(), true, false
+}
+
+func wrapFencedCodeBlock(lines []string) string {
+	body := strings.Join(lines, "\n")
+	maxRun := 0
+	cur := 0
+	for _, r := range body {
+		if r == '`' {
+			cur++
+			if cur > maxRun {
+				maxRun = cur
+			}
+		} else {
+			cur = 0
+		}
+	}
+	fence := strings.Repeat("`", max(3, maxRun+1))
+	return fence + "\n" + body + "\n" + fence
 }
 
 func isMonospaceFont(fontFamily string) bool {

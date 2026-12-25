@@ -278,12 +278,11 @@ func RunEdit(ctx context.Context, cl *Client, opts EditOpts) (*WriteResult, erro
 	}
 
 	if rendered.NonMarkdown.Total > 0 && !opts.Force && !opts.DryRun {
-		guardErr := &NonMarkdownGuardError{
+		return nil, &NonMarkdownGuardError{
 			Report:    rendered.NonMarkdown,
 			IsSection: opts.SectionQuery != "",
+			ForEdit:   true,
 		}
-		fmt.Fprintf(opts.Stderr, "warning: %s\n", guardErr.Error())
-		return nil, guardErr
 	}
 
 	cmdParts, err := ResolveEditorCmd(opts.Getenv)
@@ -297,7 +296,7 @@ func RunEdit(ctx context.Context, cl *Client, opts EditOpts) (*WriteResult, erro
 		return nil, fmt.Errorf("failed to create temporary edit file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
-	_ = os.Chmod(tmpPath, 0o600)
+	_ = tmpFile.Chmod(0o600)
 
 	initialContent := rendered.Markdown
 	if initialContent != "" && !strings.HasSuffix(initialContent, "\n") {
@@ -357,13 +356,13 @@ func RunEdit(ctx context.Context, cl *Client, opts EditOpts) (*WriteResult, erro
 		if opts.Force {
 			res, err = cl.ReplaceSection(ctx, opts.DocID, opts.TabFlag, opts.URLTabID, opts.SectionQuery, opts.SectionIndex, opts.IncludeHeading, string(editedBytes), false, "", true)
 		} else {
-			res, err = cl.applySectionReplace(ctx, opts.DocID, tab, sec, opts.IncludeHeading, string(editedBytes), false, revisionID)
+			res, err = cl.applySectionReplace(ctx, opts.DocID, tab, sec, opts.IncludeHeading, string(editedBytes), false, revisionID, false)
 		}
 	} else {
 		if opts.Force {
 			res, err = cl.Update(ctx, opts.DocID, opts.TabFlag, opts.URLTabID, string(editedBytes), false, "", true)
 		} else {
-			res, err = cl.applyTabUpdate(ctx, opts.DocID, tab, string(editedBytes), false, revisionID)
+			res, err = cl.applyTabUpdate(ctx, opts.DocID, tab, string(editedBytes), false, revisionID, false)
 		}
 	}
 
@@ -385,13 +384,19 @@ func RunEdit(ctx context.Context, cl *Client, opts EditOpts) (*WriteResult, erro
 			if effectiveTab != "" {
 				extra += fmt.Sprintf(" --tab %q", effectiveTab)
 			}
-			fmt.Fprintf(opts.Stderr, "Recover with: gsvc docs section replace %s %q -f %s%s\n", opts.DocID, opts.SectionQuery, tmpPath, extra)
+			if opts.Force {
+				extra += " --force"
+			}
+			fmt.Fprintf(opts.Stderr, "Recover with: gsvc docs section replace %s %q -f %q%s\n", opts.DocID, opts.SectionQuery, tmpPath, extra)
 		} else {
 			extra := ""
 			if effectiveTab != "" {
 				extra += fmt.Sprintf(" --tab %q", effectiveTab)
 			}
-			fmt.Fprintf(opts.Stderr, "Recover with: gsvc docs update %s -f %s%s\n", opts.DocID, tmpPath, extra)
+			if opts.Force {
+				extra += " --force"
+			}
+			fmt.Fprintf(opts.Stderr, "Recover with: gsvc docs update %s -f %q%s\n", opts.DocID, tmpPath, extra)
 		}
 		return nil, err
 	}

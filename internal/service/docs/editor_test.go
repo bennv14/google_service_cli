@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -189,8 +190,11 @@ func TestRunEditWorkflowCases(t *testing.T) {
 	if _, ok := errors.AsType[*NonMarkdownGuardError](err); !ok {
 		t.Fatalf("expected NonMarkdownGuardError, got %v", err)
 	}
-	if runner.called || !strings.Contains(stderr.String(), "inline image/object") {
-		t.Fatalf("expected editor not called and warning printed, called=%v stderr=%q", runner.called, stderr.String())
+	if runner.called || !strings.Contains(err.Error(), "inline image/object") || !strings.Contains(err.Error(), "gsvc docs edit") {
+		t.Fatalf("expected editor not called and descriptive guard error, called=%v err=%q", runner.called, err)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("expected no duplicate warning written to stderr before returning guard error, got %q", stderr.String())
 	}
 
 	// 2. --section Notes ignores image in Media section; no-op skips API and removes temp file.
@@ -295,8 +299,9 @@ func TestRunEditWorkflowCases(t *testing.T) {
 	if lastRequiredRev != "" {
 		t.Fatalf("expected empty requiredRevisionId when --force is set, got %q", lastRequiredRev)
 	}
-	if !strings.Contains(stderr.String(), "gsvc docs update doc-e1 -f "+runner.lastPath) || !strings.Contains(stderr.String(), `--tab "Main"`) {
-		t.Fatalf("expected full-tab recovery command on stderr, got %q", stderr.String())
+	wantForceRecovery := fmt.Sprintf(`gsvc docs update doc-e1 -f %q --tab "Main" --force`, runner.lastPath)
+	if !strings.Contains(stderr.String(), wantForceRecovery) {
+		t.Fatalf("expected full-tab recovery command %q on stderr, got %q", wantForceRecovery, stderr.String())
 	}
 }
 
@@ -422,7 +427,7 @@ func TestRunEditRecoveryCommandPreservesURLTabAndSectionFlags(t *testing.T) {
 	}
 	defer os.Remove(runner.lastPath)
 	out := stderr.String()
-	wantSection := `Recover with: gsvc docs section replace doc-e2 "Notes" -f ` + runner.lastPath + ` --index 2 --include-heading --tab "t.2"`
+	wantSection := fmt.Sprintf(`Recover with: gsvc docs section replace doc-e2 "Notes" -f %q --index 2 --include-heading --tab "t.2"`, runner.lastPath)
 	if !strings.Contains(out, wantSection) {
 		t.Fatalf("section recovery command mismatch:\ngot:  %q\nwant: %q", out, wantSection)
 	}
@@ -444,7 +449,7 @@ func TestRunEditRecoveryCommandPreservesURLTabAndSectionFlags(t *testing.T) {
 	}
 	defer os.Remove(runner.lastPath)
 	out = stderr.String()
-	wantFull := `Recover with: gsvc docs update doc-e2 -f ` + runner.lastPath + ` --tab "t.2"`
+	wantFull := fmt.Sprintf(`Recover with: gsvc docs update doc-e2 -f %q --tab "t.2"`, runner.lastPath)
 	if !strings.Contains(out, wantFull) {
 		t.Fatalf("full-tab recovery command mismatch:\ngot:  %q\nwant: %q", out, wantFull)
 	}

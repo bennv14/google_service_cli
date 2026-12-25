@@ -3,7 +3,6 @@ package docs
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/spf13/cobra"
 
@@ -186,10 +185,6 @@ func updateCmd(d *service.Deps) *cobra.Command {
 			}
 			res, err := cl.Update(ctx, ref.DocumentID, tabFlag, ref.TabID, content, plain, revision, force)
 			if err != nil {
-				if guardErr, ok := errors.AsType[*NonMarkdownGuardError](err); ok {
-					fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", guardErr.Error())
-					return guardErr
-				}
 				return friendlyErr(err)
 			}
 			return d.Out.Render(*res)

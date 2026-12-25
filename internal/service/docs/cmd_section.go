@@ -75,7 +75,7 @@ func sectionReadCmd(d *service.Deps) *cobra.Command {
 			if fmtNorm != "markdown" && fmtNorm != "text" {
 				return fmt.Errorf("invalid --format %q: use markdown or text", format)
 			}
-			if sectionIndex < 0 {
+			if sectionIndex < 0 || (cmd.Flags().Changed("index") && sectionIndex < 1) {
 				return errors.New("--index must be >= 1")
 			}
 			ctx := cmd.Context()
@@ -115,7 +115,7 @@ func sectionReplaceCmd(d *service.Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if sectionIndex < 0 {
+			if sectionIndex < 0 || (cmd.Flags().Changed("index") && sectionIndex < 1) {
 				return errors.New("--index must be >= 1")
 			}
 			content, _, err := ReadTextInput(filePath, args[2:], cmd.InOrStdin(), false)
@@ -129,10 +129,6 @@ func sectionReplaceCmd(d *service.Deps) *cobra.Command {
 			}
 			res, err := cl.ReplaceSection(ctx, ref.DocumentID, tabFlag, ref.TabID, args[1], sectionIndex, includeHeading, content, plain, "", force)
 			if err != nil {
-				if guardErr, ok := errors.AsType[*NonMarkdownGuardError](err); ok {
-					fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", guardErr.Error())
-					return guardErr
-				}
 				return friendlyErr(err)
 			}
 			return d.Out.Render(*res)
@@ -163,7 +159,7 @@ func sectionAppendCmd(d *service.Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if sectionIndex < 0 {
+			if sectionIndex < 0 || (cmd.Flags().Changed("index") && sectionIndex < 1) {
 				return errors.New("--index must be >= 1")
 			}
 			content, _, err := ReadTextInput(filePath, args[2:], cmd.InOrStdin(), false)

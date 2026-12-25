@@ -499,15 +499,27 @@ func TestReplaceSectionEmptyFinalBulletedHeadingKeepsBullet(t *testing.T) {
 	}
 
 	reqs := lastBatch["requests"].([]any)
-	for _, rawReq := range reqs {
-		reqMap := rawReq.(map[string]any)
-		if _, hasDelBullets := reqMap["deleteParagraphBullets"]; hasDelBullets {
-			t.Fatalf("unexpected deleteParagraphBullets request for empty final-paragraph heading: %+v", reqs)
-		}
-	}
 	ins := reqs[0].(map[string]any)["insertText"].(map[string]any)
 	if ins["text"].(string) != "\nBody" {
 		t.Fatalf("insertText = %+v, want leading newline before Body", ins)
+	}
+	var foundBodyDelBullet bool
+	for i, rawReq := range reqs {
+		reqMap := rawReq.(map[string]any)
+		if delB, ok := reqMap["deleteParagraphBullets"].(map[string]any); ok {
+			rng := delB["range"].(map[string]any)
+			start := int64(rng["startIndex"].(float64))
+			end := int64(rng["endIndex"].(float64))
+			if start < 7 {
+				t.Fatalf("deleteParagraphBullets [%d, %d) overlaps heading [1, 7): %+v", start, end, reqs)
+			}
+			if i > 0 && start == 7 && end == 12 {
+				foundBodyDelBullet = true
+			}
+		}
+	}
+	if !foundBodyDelBullet {
+		t.Fatalf("expected deleteParagraphBullets on inserted body [7, 12) after InsertText, got: %+v", reqs)
 	}
 }
 
@@ -585,5 +597,293 @@ func TestPass2RevisionFallbackWhenPass1OmitsWriteControl(t *testing.T) {
 	}
 	if res.RevisionID != "rev-11" {
 		t.Fatalf("res.RevisionID = %q, want %q", res.RevisionID, "rev-11")
+	}
+}
+
+func TestClearResetsBordersIndentTextStyleAndEmptyTabRevision(t *testing.T) {
+	var lastBatch map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/documents/doc-hr":
+			// Tab containing only a horizontal rule on the immutable trailing newline [1, 2).
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId": "doc-hr",
+				"title":      "HR Only",
+				"revisionId": "rev-hr",
+				"tabs": []map[string]any{
+					{
+						"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+						"documentTab": map[string]any{
+							"body": map[string]any{
+								"content": []map[string]any{
+									{
+										"startIndex": 1, "endIndex": 2,
+										"paragraph": map[string]any{
+											"paragraphStyle": map[string]any{
+												"namedStyleType": "NORMAL_TEXT",
+												"borderBottom":   map[string]any{"width": map[string]any{"magnitude": 1, "unit": "PT"}},
+											},
+											"elements": []map[string]any{{"startIndex": 1, "endIndex": 2, "textRun": map[string]any{"content": "\n"}}},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, ":batchUpdate"):
+			_ = json.NewDecoder(r.Body).Decode(&lastBatch)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId":   "doc-hr",
+				"writeControl": map[string]any{"requiredRevisionId": "rev-hr-2"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := testClient(t, srv)
+	res, err := cl.Clear(context.Background(), "doc-hr", "", "", "rev-hr")
+	if err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	if res.RevisionID != "rev-hr-2" {
+		t.Fatalf("Clear RevisionID = %q, want rev-hr-2", res.RevisionID)
+	}
+	if lastBatch == nil {
+		t.Fatal("expected Clear to call batchUpdate even on BodyEndIndex<=2 tab")
+	}
+	wc, _ := lastBatch["writeControl"].(map[string]any)
+	if wc == nil || wc["requiredRevisionId"] != "rev-hr" {
+		t.Fatalf("Clear writeControl = %+v, want requiredRevisionId=rev-hr", wc)
+	}
+
+	var sawParaReset, sawTextReset bool
+	for _, raw := range lastBatch["requests"].([]any) {
+		rm := raw.(map[string]any)
+		if ups, ok := rm["updateParagraphStyle"].(map[string]any); ok {
+			fields, _ := ups["fields"].(string)
+			if strings.Contains(fields, "borderBottom") && strings.Contains(fields, "borderLeft") && strings.Contains(fields, "indentStart") {
+				sawParaReset = true
+			}
+		}
+		if uts, ok := rm["updateTextStyle"].(map[string]any); ok {
+			fields, _ := uts["fields"].(string)
+			if strings.Contains(fields, "bold") && strings.Contains(fields, "weightedFontFamily") {
+				sawTextReset = true
+			}
+		}
+	}
+	if !sawParaReset || !sawTextReset {
+		t.Fatalf("expected paragraph & text style resets in clearTabRequests, sawPara=%v sawText=%v reqs=%+v", sawParaReset, sawTextReset, lastBatch["requests"])
+	}
+}
+
+func TestBulletBoundaryClearingAcrossAppendInsertAndSections(t *testing.T) {
+	var lastBatch map[string]any
+	bulletDoc := map[string]any{
+		"documentId": "doc-b",
+		"title":      "Bulleted",
+		"revisionId": "rev-1",
+		"tabs": []map[string]any{
+			{
+				"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+				"documentTab": map[string]any{
+					"body": map[string]any{
+						"content": []map[string]any{
+							{
+								"startIndex": 1, "endIndex": 7,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1"},
+									"bullet":         map[string]any{"listId": "list-1"},
+									"elements":       []map[string]any{{"startIndex": 1, "endIndex": 7, "textRun": map[string]any{"content": "Sec 1\n"}}},
+								},
+							},
+							{
+								"startIndex": 7, "endIndex": 13,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "NORMAL_TEXT"},
+									"elements":       []map[string]any{{"startIndex": 7, "endIndex": 13, "textRun": map[string]any{"content": "Body1\n"}}},
+								},
+							},
+							{
+								"startIndex": 13, "endIndex": 19,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1"},
+									"bullet":         map[string]any{"listId": "list-2"},
+									"elements":       []map[string]any{{"startIndex": 13, "endIndex": 19, "textRun": map[string]any{"content": "Sec 2\n"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/documents/doc-b":
+			_ = json.NewEncoder(w).Encode(bulletDoc)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, ":batchUpdate"):
+			_ = json.NewDecoder(r.Body).Decode(&lastBatch)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId":   "doc-b",
+				"writeControl": map[string]any{"requiredRevisionId": "rev-2"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := testClient(t, srv)
+	ctx := context.Background()
+
+	assertDelBullet := func(name string, wantStart, wantEnd int64) {
+		t.Helper()
+		reqs := lastBatch["requests"].([]any)
+		for _, raw := range reqs {
+			if delB, ok := raw.(map[string]any)["deleteParagraphBullets"].(map[string]any); ok {
+				rng := delB["range"].(map[string]any)
+				s := int64(rng["startIndex"].(float64))
+				e := int64(rng["endIndex"].(float64))
+				if s == wantStart && e == wantEnd {
+					return
+				}
+			}
+		}
+		t.Fatalf("%s: expected deleteParagraphBullets [%d, %d), got reqs=%+v", name, wantStart, wantEnd, reqs)
+	}
+
+	// Append at end (index 18 is in bulleted "Sec 2\n" [13,19)) -> inserts "\nNote" -> clears [19, 24).
+	if _, err := cl.Append(ctx, "doc-b", "", "", "Note", false); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	assertDelBullet("Append", 19, 24)
+
+	// Insert --at start (index 1 is in bulleted "Sec 1\n") -> inserts "Top\n" -> clears [1, 5).
+	if _, err := cl.Insert(ctx, "doc-b", "", "", "start", "Top", false); err != nil {
+		t.Fatalf("Insert start: %v", err)
+	}
+	assertDelBullet("Insert start", 1, 5)
+
+	// AppendSection on "Sec 1" (EndIndex=13 is bulleted "Sec 2\n") -> inserts "Add\n" at 13 -> clears [13, 17).
+	if _, err := cl.AppendSection(ctx, "doc-b", "", "", "Sec 1", 0, "Add", false); err != nil {
+		t.Fatalf("AppendSection: %v", err)
+	}
+	assertDelBullet("AppendSection", 13, 17)
+
+	// ReplaceSection on "Sec 1" (bounds [7, 13), next heading at 13 is bulleted) -> deletes [7,13), inserts "New\n" at 7 -> clears [7, 11).
+	if _, err := cl.ReplaceSection(ctx, "doc-b", "", "", "Sec 1", 0, false, "New", false, "", false); err != nil {
+		t.Fatalf("ReplaceSection: %v", err)
+	}
+	assertDelBullet("ReplaceSection", 7, 11)
+}
+
+func TestPass2RequiredRevisionOnAppendAndCreate(t *testing.T) {
+	var pass2WC map[string]any
+	batchCount := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/documents":
+			_ = json.NewEncoder(w).Encode(map[string]any{"documentId": "doc-c", "title": "T", "revisionId": "rev-1"})
+		case r.Method == http.MethodGet && (r.URL.Path == "/v1/documents/doc-c" || r.URL.Path == "/v1/documents/doc-a"):
+			docID := strings.TrimPrefix(r.URL.Path, "/v1/documents/")
+			if docID == "doc-a" && batchCount == 0 {
+				_ = json.NewEncoder(w).Encode(sampleDocJSON("doc-a", "rev-pre"))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId": docID,
+				"revisionId": "rev-post",
+				"tabs": []map[string]any{
+					{
+						"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+						"documentTab": map[string]any{
+							"body": map[string]any{
+								"content": []map[string]any{
+									{
+										"startIndex": 1, "endIndex": 40,
+										"table": map[string]any{
+											"rows": 2, "columns": 1,
+											"tableRows": []map[string]any{
+												{"tableCells": []map[string]any{{"startIndex": 3, "content": []map[string]any{{"startIndex": 4, "endIndex": 5}}}}},
+												{"tableCells": []map[string]any{{"startIndex": 7, "content": []map[string]any{{"startIndex": 8, "endIndex": 9}}}}},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, ":batchUpdate"):
+			batchCount++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if batchCount%2 == 0 {
+				pass2WC, _ = body["writeControl"].(map[string]any)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId":   "doc-c",
+				"writeControl": map[string]any{"requiredRevisionId": "rev-done"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := testClient(t, srv)
+	ctx := context.Background()
+	tableMD := "| A |\n| - |\n| 1 |\n"
+
+	if _, err := cl.Create(ctx, "T", tableMD, false); err != nil {
+		t.Fatalf("Create with table: %v", err)
+	}
+	if pass2WC == nil || pass2WC["requiredRevisionId"] != "rev-post" {
+		t.Fatalf("Create Pass 2 writeControl = %+v, want requiredRevisionId=rev-post", pass2WC)
+	}
+
+	pass2WC = nil
+	batchCount = 0
+	if _, err := cl.Append(ctx, "doc-a", "", "", tableMD, false); err != nil {
+		t.Fatalf("Append with table: %v", err)
+	}
+	if pass2WC == nil || pass2WC["requiredRevisionId"] != "rev-post" {
+		t.Fatalf("Append Pass 2 writeControl = %+v, want requiredRevisionId=rev-post", pass2WC)
+	}
+}
+
+func TestCreatePartialFailureIncludesDocumentIDAndURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/documents":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId": "doc-orphan",
+				"title":      "Orphan",
+				"revisionId": "rev-1",
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, ":batchUpdate"):
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"code":500,"message":"internal error"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := testClient(t, srv)
+	_, err := cl.Create(context.Background(), "Orphan", "# Initial content", false)
+	if err == nil {
+		t.Fatal("expected error when initial write fails")
+	}
+	if !strings.Contains(err.Error(), "doc-orphan") || !strings.Contains(err.Error(), docURL("doc-orphan")) {
+		t.Fatalf("expected error to include created doc ID and URL, got: %v", err)
 	}
 }

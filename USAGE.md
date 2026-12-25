@@ -173,7 +173,7 @@ An expired token is not an error — it is refreshed on next use.
 
 - **`table`** — aligned columns. The default for `drive` and `config`.
 - **`json`** — machine-readable, for piping into `jq`.
-- **`text`** — human-readable prose or a nested tree. The default for `chat`.
+- **`text`** — human-readable prose or a nested tree. The default for `chat`, `docs read`, and `docs section read`.
 
 Each command picks the format that suits it, and an explicit `--output` always
 wins:
@@ -728,7 +728,18 @@ gsvc docs clear <doc> --revision <id>
 ### `docs section` (alias `sec`)
 
 Inspect and surgically edit a single heading section without disturbing images,
-comments, or styles elsewhere in the document.
+comments, or styles elsewhere in the document. Subcommands: `list` (alias `ls`),
+`read` (alias `get`), `replace`, and `append`.
+
+| Flag | Commands | Description |
+| --- | --- | --- |
+| `--tab <id\|title>` | all | Target tab ID or title |
+| `--format <markdown\|text>` | `read` | Rendering format for text output (default `markdown`) |
+| `--index <n>` | `read`, `replace`, `append` | 1-based match selector for duplicate headings |
+| `--include-heading` | `read`, `replace` | Include or replace the heading line itself |
+| `-f, --file <path>` | `replace`, `append` | Read content from a local UTF-8 file |
+| `--plain` | `replace`, `append` | Treat input as literal plain text instead of Markdown |
+| `--force` | `replace` | Bypass non-Markdown guard and skip revision conflict check |
 
 ```bash
 gsvc docs section list <doc>

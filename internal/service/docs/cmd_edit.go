@@ -31,10 +31,10 @@ func editCmd(d *service.Deps) *cobra.Command {
 			if sectionQuery == "" && includeHeading {
 				return errors.New("--include-heading requires --section")
 			}
-			if sectionIndex < 0 {
+			if sectionIndex < 0 || (cmd.Flags().Changed("index") && sectionIndex < 1) {
 				return errors.New("--index must be >= 1")
 			}
-			if sectionQuery == "" && sectionIndex > 0 {
+			if sectionQuery == "" && (sectionIndex > 0 || cmd.Flags().Changed("index")) {
 				return errors.New("--index requires --section")
 			}
 
