@@ -39,6 +39,13 @@ const (
 
 	// probeFields is all the newest-message probe needs: who sent it.
 	probeFields = "sender(name)"
+
+	// markupSyntaxChat instructs the Chat API to parse message text using
+	// Google Chat's native markup syntax (preserving single newlines and
+	// *bold*, _italic_, ~strike~, `code`, <url|label>) instead of falling back
+	// to the Cloud project's default (which is CommonMark on unconfigured
+	// projects, where single newlines collapse to spaces).
+	markupSyntaxChat = "MARKUP_SYNTAX_CHAT"
 )
 
 // maxPages is a runaway guard on the pagination loops below, not a Chat API
@@ -258,9 +265,14 @@ func (c *Client) CreateMessage(ctx context.Context, parent string, msg *chatapi.
 }
 
 // PatchMessage updates the text body of an existing message using updateMask=text
-// so existing attachments and metadata are preserved.
+// so existing attachments and metadata are preserved. Per the Chat API spec,
+// markupSyntax is sent on the Message payload without adding markup_syntax to
+// updateMask.
 func (c *Client) PatchMessage(ctx context.Context, name string, text string) (*chatapi.Message, error) {
-	return c.svc.Spaces.Messages.Patch(name, &chatapi.Message{Text: text}).
+	return c.svc.Spaces.Messages.Patch(name, &chatapi.Message{
+		Text:         text,
+		MarkupSyntax: markupSyntaxChat,
+	}).
 		UpdateMask("text").
 		Context(ctx).
 		Fields(messageFields).

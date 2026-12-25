@@ -11,11 +11,15 @@ import (
 )
 
 func TestChatEditCLI(t *testing.T) {
+	var gotText, gotMarkupSyntax, gotMask string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPatch && r.URL.Path == "/v1/spaces/A/messages/t1.m1":
+			gotMask = r.URL.Query().Get("updateMask")
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotText, _ = body["text"].(string)
+			gotMarkupSyntax, _ = body["markupSyntax"].(string)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name":       "spaces/A/messages/t1.m1",
 				"text":       body["text"],
@@ -30,15 +34,52 @@ func TestChatEditCLI(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	var out, errBuf bytes.Buffer
-	cmd := New().Command(testDeps(t, srv, "table", true, &out))
-	cmd.SetOut(&out)
-	cmd.SetErr(&errBuf)
-	cmd.SetArgs([]string{"edit", "A/t1/m1", "new body"})
-	if err := cmd.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("ExecuteContext error: %v", err)
-	}
-	if !strings.Contains(out.String(), "TIME") || !strings.Contains(out.String(), "new body") {
-		t.Fatalf("table output = %q", out.String())
-	}
+	t.Run("positional text renders table and sets MARKUP_SYNTAX_CHAT", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		cmd := New().Command(testDeps(t, srv, "table", true, &out))
+		cmd.SetOut(&out)
+		cmd.SetErr(&errBuf)
+		cmd.SetArgs([]string{"edit", "A/t1/m1", "new body"})
+		if err := cmd.ExecuteContext(context.Background()); err != nil {
+			t.Fatalf("ExecuteContext error: %v", err)
+		}
+		if gotMask != "text" {
+			t.Fatalf("updateMask = %q, want text", gotMask)
+		}
+		if gotMarkupSyntax != "MARKUP_SYNTAX_CHAT" {
+			t.Fatalf("markupSyntax = %q, want MARKUP_SYNTAX_CHAT", gotMarkupSyntax)
+		}
+		if !strings.Contains(out.String(), "TIME") || !strings.Contains(out.String(), "new body") {
+			t.Fatalf("table output = %q", out.String())
+		}
+	})
+
+	t.Run("multi-line stdin via URL preserves newlines and sets MARKUP_SYNTAX_CHAT", func(t *testing.T) {
+		const multiLine = "line 1\nline 2\nline 3\n"
+		var out, errBuf bytes.Buffer
+		cmd := New().Command(testDeps(t, srv, "json", true, &out))
+		cmd.SetOut(&out)
+		cmd.SetErr(&errBuf)
+		cmd.SetIn(strings.NewReader(multiLine))
+		cmd.SetArgs([]string{"edit", "https://chat.google.com/room/A/t1/m1"})
+		if err := cmd.ExecuteContext(context.Background()); err != nil {
+			t.Fatalf("ExecuteContext error: %v", err)
+		}
+		if gotMask != "text" {
+			t.Fatalf("updateMask = %q, want text", gotMask)
+		}
+		if gotText != multiLine {
+			t.Fatalf("request text = %q, want %q", gotText, multiLine)
+		}
+		if gotMarkupSyntax != "MARKUP_SYNTAX_CHAT" {
+			t.Fatalf("request markupSyntax = %q, want MARKUP_SYNTAX_CHAT", gotMarkupSyntax)
+		}
+		var decoded MessageInfo
+		if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+			t.Fatalf("stdout is not valid JSON: %v\n%s", err, out.String())
+		}
+		if decoded.Text != multiLine {
+			t.Fatalf("decoded.Text = %q, want %q", decoded.Text, multiLine)
+		}
+	})
 }

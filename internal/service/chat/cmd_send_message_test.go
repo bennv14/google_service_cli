@@ -19,6 +19,7 @@ func TestChatSendCLIFlagsStdinJSONAndStderrSeparation(t *testing.T) {
 	}
 
 	var gotText string
+	var gotMarkupSyntax string
 	var gotAttachments int
 	var peopleLookups int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +34,8 @@ func TestChatSendCLIFlagsStdinJSONAndStderrSeparation(t *testing.T) {
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			gotText, _ = body["text"].(string)
+			gotMarkupSyntax, _ = body["markupSyntax"].(string)
+			gotAttachments = 0
 			if atts, ok := body["attachment"].([]any); ok {
 				gotAttachments = len(atts)
 			}
@@ -79,8 +82,37 @@ func TestChatSendCLIFlagsStdinJSONAndStderrSeparation(t *testing.T) {
 		if decoded.Text != "from *stdin*" || gotAttachments != 1 {
 			t.Fatalf("decoded=%+v gotAttachments=%d", decoded, gotAttachments)
 		}
+		if gotMarkupSyntax != "MARKUP_SYNTAX_CHAT" {
+			t.Fatalf("markupSyntax = %q, want MARKUP_SYNTAX_CHAT", gotMarkupSyntax)
+		}
 		if !strings.Contains(errBuf.String(), "Uploading notes.txt...") {
 			t.Fatalf("stderr missing upload progress: %q", errBuf.String())
+		}
+	})
+
+	t.Run("multi-line text preserves newlines and sets MARKUP_SYNTAX_CHAT", func(t *testing.T) {
+		const multiLine = "line 1\nline 2\nline 3\n"
+		var out, errBuf bytes.Buffer
+		cmd := New().Command(testDeps(t, srv, "json", true, &out))
+		cmd.SetOut(&out)
+		cmd.SetErr(&errBuf)
+		cmd.SetArgs([]string{"send", "--space", "spaces/A", "--text", multiLine})
+		if err := cmd.ExecuteContext(context.Background()); err != nil {
+			t.Fatalf("ExecuteContext error: %v", err)
+		}
+
+		var decoded MessageInfo
+		if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+			t.Fatalf("stdout is not valid JSON: %v\n%s", err, out.String())
+		}
+		if gotText != multiLine {
+			t.Fatalf("request text = %q, want %q", gotText, multiLine)
+		}
+		if gotMarkupSyntax != "MARKUP_SYNTAX_CHAT" {
+			t.Fatalf("request markupSyntax = %q, want MARKUP_SYNTAX_CHAT", gotMarkupSyntax)
+		}
+		if decoded.Text != multiLine {
+			t.Fatalf("decoded.Text = %q, want %q", decoded.Text, multiLine)
 		}
 	})
 

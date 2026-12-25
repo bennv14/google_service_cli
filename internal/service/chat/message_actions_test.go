@@ -32,8 +32,9 @@ func TestClientCreateMessage(t *testing.T) {
 	})
 
 	msg := &chatapi.Message{
-		Text:   "*hello*",
-		Thread: &chatapi.Thread{Name: "spaces/A/threads/t1"},
+		Text:         "*hello*\nline 2",
+		MarkupSyntax: "MARKUP_SYNTAX_CHAT",
+		Thread:       &chatapi.Thread{Name: "spaces/A/threads/t1"},
 	}
 	created, err := cl.CreateMessage(context.Background(), "spaces/A", msg, "REPLY_MESSAGE_OR_FAIL")
 	if err != nil {
@@ -45,8 +46,11 @@ func TestClientCreateMessage(t *testing.T) {
 	if gotReplyOpt != "REPLY_MESSAGE_OR_FAIL" {
 		t.Fatalf("messageReplyOption = %q, want REPLY_MESSAGE_OR_FAIL", gotReplyOpt)
 	}
-	if gotBody["text"] != "*hello*" {
-		t.Fatalf("body text = %v, want *hello*", gotBody["text"])
+	if gotBody["text"] != "*hello*\nline 2" {
+		t.Fatalf("body text = %v, want *hello*\\nline 2", gotBody["text"])
+	}
+	if gotBody["markupSyntax"] != "MARKUP_SYNTAX_CHAT" {
+		t.Fatalf("body markupSyntax = %v, want MARKUP_SYNTAX_CHAT", gotBody["markupSyntax"])
 	}
 	if created.Name != "spaces/A/messages/t1.m2" {
 		t.Fatalf("created.Name = %q", created.Name)
@@ -69,7 +73,8 @@ func TestClientPatchMessage(t *testing.T) {
 		})
 	})
 
-	updated, err := cl.PatchMessage(context.Background(), "spaces/A/messages/t1.m1", "edited body")
+	const multiLine = "line 1\nline 2\nline 3\n"
+	updated, err := cl.PatchMessage(context.Background(), "spaces/A/messages/t1.m1", multiLine)
 	if err != nil {
 		t.Fatalf("PatchMessage error: %v", err)
 	}
@@ -79,11 +84,14 @@ func TestClientPatchMessage(t *testing.T) {
 	if gotMask != "text" {
 		t.Fatalf("updateMask = %q, want text", gotMask)
 	}
-	if gotBody["text"] != "edited body" {
-		t.Fatalf("body text = %v, want edited body", gotBody["text"])
+	if gotBody["text"] != multiLine {
+		t.Fatalf("body text = %q, want %q", gotBody["text"], multiLine)
 	}
-	if updated.Text != "edited body" {
-		t.Fatalf("updated.Text = %q", updated.Text)
+	if gotBody["markupSyntax"] != "MARKUP_SYNTAX_CHAT" {
+		t.Fatalf("body markupSyntax = %v, want MARKUP_SYNTAX_CHAT", gotBody["markupSyntax"])
+	}
+	if updated.Text != multiLine {
+		t.Fatalf("updated.Text = %q, want %q", updated.Text, multiLine)
 	}
 }
 
@@ -405,8 +413,33 @@ func TestWriterSendTargetingAndText(t *testing.T) {
 		if api.createdMessages[0].msg.Text != raw {
 			t.Fatalf("sent text = %q, want verbatim %q", api.createdMessages[0].msg.Text, raw)
 		}
+		if api.createdMessages[0].msg.MarkupSyntax != "MARKUP_SYNTAX_CHAT" {
+			t.Fatalf("sent markupSyntax = %q, want MARKUP_SYNTAX_CHAT", api.createdMessages[0].msg.MarkupSyntax)
+		}
 		if sm.Message.Text != raw {
 			t.Fatalf("MessageInfo.Text = %q", sm.Message.Text)
+		}
+	})
+
+	t.Run("multi-line text sets MARKUP_SYNTAX_CHAT verbatim", func(t *testing.T) {
+		api := &fakeWriteAPI{spaces: []*chatapi.Space{{Name: "spaces/A", DisplayName: "Alpha"}}}
+		w := NewWriter(api, nil)
+		raw := "line 1\nline 2\nline 3\n"
+		sm, err := w.Send(ctx, SendOpts{Space: "spaces/A", Text: raw})
+		if err != nil {
+			t.Fatalf("Send error: %v", err)
+		}
+		if len(api.createdMessages) != 1 {
+			t.Fatalf("createdMessages = %+v", api.createdMessages)
+		}
+		if api.createdMessages[0].msg.Text != raw {
+			t.Fatalf("sent text = %q, want %q", api.createdMessages[0].msg.Text, raw)
+		}
+		if api.createdMessages[0].msg.MarkupSyntax != "MARKUP_SYNTAX_CHAT" {
+			t.Fatalf("sent markupSyntax = %q, want MARKUP_SYNTAX_CHAT", api.createdMessages[0].msg.MarkupSyntax)
+		}
+		if sm.Message.Text != raw {
+			t.Fatalf("MessageInfo.Text = %q, want %q", sm.Message.Text, raw)
 		}
 	})
 
@@ -522,6 +555,9 @@ func TestWriterSendTargetingAndText(t *testing.T) {
 		}
 		if len(api.createdMessages) != 1 || len(api.createdMessages[0].msg.Attachment) != 1 {
 			t.Fatalf("attachments not attached to CreateMessage: %+v", api.createdMessages)
+		}
+		if api.createdMessages[0].msg.MarkupSyntax != "" {
+			t.Fatalf("attachment-only message markupSyntax = %q, want empty", api.createdMessages[0].msg.MarkupSyntax)
 		}
 		if !strings.Contains(prog.String(), "Uploading pic.png...") {
 			t.Fatalf("progress = %q", prog.String())

@@ -104,6 +104,9 @@ func (w *Writer) Send(ctx context.Context, opt SendOpts) (SingleMessage, error) 
 		Text:       opt.Text,
 		Attachment: atts,
 	}
+	if opt.Text != "" {
+		msg.MarkupSyntax = markupSyntaxChat
+	}
 	if threadName != "" {
 		msg.Thread = &chatapi.Thread{Name: threadName}
 	}
