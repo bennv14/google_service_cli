@@ -194,3 +194,33 @@ func TestSheetsServiceRegistered(t *testing.T) {
 	}
 }
 
+func TestDocsServiceRegistered(t *testing.T) {
+	root, deps := buildRootCmdWithDeps()
+	var found bool
+	for _, cmd := range root.Commands() {
+		if cmd.Name() == "docs" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("expected 'docs' command to be registered on root command")
+	}
+
+	scopes := serviceScopes(services)
+	for _, want := range []string{
+		"https://www.googleapis.com/auth/documents",
+		"https://www.googleapis.com/auth/documents.readonly",
+		"https://www.googleapis.com/auth/drive.readonly",
+	} {
+		if !slices.Contains(scopes, want) {
+			t.Fatalf("expected scope %q to be in serviceScopes: %v", want, scopes)
+		}
+	}
+	if slices.Contains(scopes, "https://www.googleapis.com/auth/drive") {
+		t.Fatal("full drive write scope must not be registered by docs service")
+	}
+	if deps == nil {
+		t.Fatal("expected deps to be non-nil")
+	}
+}

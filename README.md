@@ -1,7 +1,8 @@
 # google_service_cli
 
 `gsvc` is a command line tool for interacting with Google services — **Drive**
-(read and write), **Chat** (read and write), and **Sheets** (read and write).
+(read and write), **Chat** (read and write), **Sheets** (read and write), and
+**Docs** (read and write).
 
 ## Install
 
@@ -36,6 +37,7 @@ gsvc auth login
 gsvc drive list --limit 10
 gsvc chat unread
 gsvc sheets info <spreadsheetId>
+gsvc docs read <documentId>
 ```
 
 `gsvc` uses your own Google Cloud OAuth client. See
@@ -89,5 +91,6 @@ make test     # go test ./...
     └── service/               # service registry
         ├── drive/             # Google Drive
         ├── chat/              # Google Chat
-        └── sheets/            # Google Sheets
+        ├── sheets/            # Google Sheets
+        └── docs/              # Google Docs
 ```

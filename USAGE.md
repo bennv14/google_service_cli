@@ -2,7 +2,8 @@
 
 `gsvc` is a command line tool for reading and writing data in Google services.
 It currently supports **Google Drive** (read and write), **Google Chat**
-(read and write), and **Google Sheets** (read and write).
+(read and write), **Google Sheets** (read and write), and **Google Docs**
+(read and write).
 
 - [Install](#install)
 - [Quick start](#quick-start)
@@ -13,6 +14,7 @@ It currently supports **Google Drive** (read and write), **Google Chat**
 - [Drive commands](#drive-commands)
 - [Chat commands](#chat-commands)
 - [Sheets commands](#sheets-commands)
+- [Docs commands](#docs-commands)
 - [Shell completion](#shell-completion)
 - [Files on disk](#files-on-disk)
 - [Troubleshooting](#troubleshooting)
@@ -84,6 +86,7 @@ project, the consent screen, and the quota.
      `users/1234…` IDs. Without it, chat commands still work and print a
      one-line warning.
    - *Google Sheets API* — for `gsvc sheets`
+   - *Google Docs API* — for `gsvc docs`
 3. Configure the **OAuth consent screen**. While it is in *Testing* mode, add
    your own Google account under *Test users* — the Chat scopes are restricted
    scopes and will be refused otherwise.
@@ -99,11 +102,12 @@ screen:
 | Drive | `drive.readonly`, `drive.file` |
 | Chat | `chat.spaces.readonly`, `chat.spaces.pins`, `chat.messages.readonly`, `chat.messages`, `chat.users.readstate.readonly`, `directory.readonly` |
 | Sheets | `spreadsheets`, `spreadsheets.readonly` |
+| Docs | `documents`, `documents.readonly`, `drive.readonly` |
 
 `chat.spaces.pins` enables listing, creating, and deleting pinned messages (`chat pins`, `chat pin`, `chat unpin`). `chat.messages` enables sending, editing, deleting, uploading attachments, and reacting to Chat messages. `directory.readonly` is what turns a sender's `users/1234…` ID into their name: the Chat API leaves `displayName` empty for every user when the caller authenticates as a person rather than as a Chat app.
 
 > **Google Chat requires a Google Workspace account.** The Chat API does not
-> serve consumer (`@gmail.com`) accounts. Drive and Sheets work with both.
+> serve consumer (`@gmail.com`) accounts. Drive, Sheets, and Docs work with both.
 
 ## Profiles
 
@@ -169,7 +173,7 @@ An expired token is not an error — it is refreshed on next use.
 
 - **`table`** — aligned columns. The default for `drive` and `config`.
 - **`json`** — machine-readable, for piping into `jq`.
-- **`text`** — human-readable prose or a nested tree. The default for `chat`.
+- **`text`** — human-readable prose or a nested tree. The default for `chat`, `docs read`, and `docs section read`.
 
 Each command picks the format that suits it, and an explicit `--output` always
 wins:
@@ -644,6 +648,127 @@ Export a worksheet tab as CSV to `stdout` or a file.
 gsvc sheets export <spreadsheetId> --sheet Summary --out ./summary.csv
 ```
 
+## Docs commands
+
+Alias: `doc`. Requires the *Google Docs API* enabled in your OAuth client's GCP
+project (and the *Google Drive API* for `docs export`).
+
+Every command that takes `<doc>` accepts either a raw document ID or a full
+Google Docs URL (auto-extracting `?tab=...` when `--tab` is omitted). All
+content-writing commands accept Markdown by default (pass `--plain` for literal
+plain text) from `-f/--file`, piped `stdin`, or positional `[text...]`
+arguments.
+
+### `docs info` (alias `stat`)
+
+Show document metadata, revision ID, URL, and Document Tabs.
+
+```bash
+gsvc docs info <doc>
+gsvc docs info "https://docs.google.com/document/d/<id>/edit" -o json
+```
+
+### `docs read` (alias `get`)
+
+Read a tab or specific heading section as Markdown (default), plain text, or
+structured JSON (including heading outline and UTF-16 ranges).
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--tab <id\|title>` | URL `?tab=` or first tab | Target tab ID or title |
+| `--format <mode>` | `markdown` | Text rendering format: `markdown` \| `text` |
+| `--section <heading>` | | Heading title or `"Parent > Child"` path |
+| `--index <n>` | | 1-based match selector for duplicate headings |
+| `--include-heading` | `false` | Include the heading line when `--section` is set |
+
+```bash
+gsvc docs read <doc>
+gsvc docs read <doc> --tab "Notes" --format text
+gsvc docs read <doc> --section "Architecture > Data Flow" -o json
+```
+
+### `docs export`
+
+Export a Google Doc via Drive Export (`drive.readonly`) to `md`, `txt`, `pdf`,
+`docx`, or `html`.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--format <fmt>` | inferred from `--out` or `md` | `md`, `txt`, `pdf`, `docx`, or `html` |
+| `--out <path>` | stdout | Destination file path |
+
+```bash
+gsvc docs export <doc> --out ./design.pdf
+gsvc docs export <doc> --format md > ./design.md
+```
+
+### `docs create`, `append`, `insert`, `replace`, `update`, and `clear`
+
+```bash
+# Create an empty or Markdown-initialized document
+gsvc docs create "Design Spec" -f ./spec.md
+
+# Append or insert Markdown/plain text
+gsvc docs append <doc> "## Next Steps"
+echo "Draft note" | gsvc docs insert <doc> --at start --plain
+
+# Native find-and-replace across all tabs or within one tab
+gsvc docs replace <doc> "v1" "v2" --match-case --tab "Overview"
+
+# Replace full tab content (aliases: write, set) with revision & non-Markdown safety guards
+gsvc docs update <doc> -f ./updated.md
+gsvc docs update <doc> -f ./updated.md --revision <id>
+gsvc docs update <doc> -f ./updated.md --force
+
+# Clear tab body while keeping document and tabs intact
+gsvc docs clear <doc>
+gsvc docs clear <doc> --revision <id>
+```
+
+### `docs section` (alias `sec`)
+
+Inspect and surgically edit a single heading section without disturbing images,
+comments, or styles elsewhere in the document. Subcommands: `list` (alias `ls`),
+`read` (alias `get`), `replace`, and `append`.
+
+| Flag | Commands | Description |
+| --- | --- | --- |
+| `--tab <id\|title>` | all | Target tab ID or title |
+| `--format <markdown\|text>` | `read` | Rendering format for text output (default `markdown`) |
+| `--index <n>` | `read`, `replace`, `append` | 1-based match selector for duplicate headings |
+| `--include-heading` | `read`, `replace` | Include or replace the heading line itself |
+| `-f, --file <path>` | `replace`, `append` | Read content from a local UTF-8 file |
+| `--plain` | `replace`, `append` | Treat input as literal plain text instead of Markdown |
+| `--force` | `replace` | Bypass non-Markdown guard and skip revision conflict check |
+
+```bash
+gsvc docs section list <doc>
+gsvc docs section read <doc> "Architecture > Data Flow"
+gsvc docs section replace <doc> "Summary" -f ./summary.md --index 2
+gsvc docs section append <doc> "Next Steps" "- Ship v1"
+```
+
+### `docs edit`
+
+Pull a tab (or `--section`) as Markdown into a temporary `0600` file, open
+`$VISUAL`/`$EDITOR`/`vi`, and push changes safely with revision conflict checks.
+If a push fails, the temporary file is preserved on disk and its recovery
+command is printed to `stderr`.
+
+| Flag | Description |
+| --- | --- |
+| `--tab <id\|title>` | Target tab ID or title |
+| `--section <heading>` | Edit only one heading section |
+| `--index <n>` | 1-based match selector for duplicate headings |
+| `--include-heading` | Include the heading line when `--section` is set |
+| `--dry-run` | Print a unified diff to `stderr` without writing to Google Docs |
+| `--force` | Bypass non-Markdown guard and revision conflict check |
+
+```bash
+gsvc docs edit <doc>
+gsvc docs edit <doc> --section "Summary" --dry-run
+```
+
 ## Shell completion
 
 **Homebrew** installs the bash, zsh, and fish completions with the cask — start
@@ -724,7 +849,8 @@ after upgrading to a release that adds new service or write scopes (such as
 v2.0.0 or v3.0.1). Run `gsvc auth login` again and accept the new permissions.
 
 **`the Google Chat API is not enabled for this OAuth client's GCP project`** /
-**`the Google Sheets API is not enabled for this OAuth client's GCP project`**
+**`the Google Sheets API is not enabled for this OAuth client's GCP project`** /
+**`the Google Docs API is not enabled for this OAuth client's GCP project`**
 Enable the corresponding API in the project that owns your OAuth client, under
 *APIs & Services → Library*. Enabling can take a minute to propagate.
 
