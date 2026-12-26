@@ -33,6 +33,20 @@ func Friendly(err error) error {
 	return err
 }
 
+// IsAPINotEnabled reports whether err is a 403 Google API error caused by the
+// service being disabled in the OAuth client's GCP project.
+func IsAPINotEnabled(err error) bool {
+	ge, ok := errors.AsType[*googleapi.Error](err)
+	return ok && ge.Code == 403 && apiNotEnabled(ge)
+}
+
+// IsInsufficientScope reports whether err is a 401/403 Google API error caused
+// by the OAuth token lacking required scopes.
+func IsInsufficientScope(err error) bool {
+	ge, ok := errors.AsType[*googleapi.Error](err)
+	return ok && (ge.Code == 401 || ge.Code == 403) && insufficientScope(ge)
+}
+
 // insufficientScope reports whether a 401/403 was caused by the access token
 // lacking a scope rather than by the account lacking permission.
 func insufficientScope(ge *googleapi.Error) bool {
@@ -44,20 +58,78 @@ func insufficientScope(ge *googleapi.Error) bool {
 			return true
 		}
 	}
+	for _, reason := range detailReasons(ge) {
+		if reason == "ACCESS_TOKEN_SCOPE_INSUFFICIENT" {
+			return true
+		}
+	}
 	return false
 }
 
 // apiNotEnabled reports whether a 403 means the API itself is switched off in
 // the OAuth client's GCP project.
 func apiNotEnabled(ge *googleapi.Error) bool {
-	return strings.Contains(ge.Message, "has not been used in project") ||
-		strings.Contains(ge.Message, "SERVICE_DISABLED")
+	if strings.Contains(ge.Message, "has not been used in project") ||
+		strings.Contains(ge.Message, "SERVICE_DISABLED") {
+		return true
+	}
+	for _, e := range ge.Errors {
+		if e.Reason == "accessNotConfigured" || e.Reason == "SERVICE_DISABLED" {
+			return true
+		}
+	}
+	for _, reason := range detailReasons(ge) {
+		if reason == "SERVICE_DISABLED" {
+			return true
+		}
+	}
+	return false
+}
+
+func detailReasons(ge *googleapi.Error) []string {
+	var reasons []string
+	for _, d := range ge.Details {
+		m, ok := d.(map[string]any)
+		if !ok {
+			continue
+		}
+		if reason, ok := m["reason"].(string); ok && reason != "" {
+			reasons = append(reasons, reason)
+		}
+	}
+	return reasons
+}
+
+func detailService(ge *googleapi.Error) string {
+	var fallback string
+	for _, d := range ge.Details {
+		m, ok := d.(map[string]any)
+		if !ok {
+			continue
+		}
+		meta, ok := m["metadata"].(map[string]any)
+		if !ok {
+			continue
+		}
+		svc, ok := meta["service"].(string)
+		if !ok || svc == "" {
+			continue
+		}
+		if reason, _ := m["reason"].(string); reason == "SERVICE_DISABLED" {
+			return svc
+		}
+		if fallback == "" {
+			fallback = svc
+		}
+	}
+	return fallback
 }
 
 // disabledAPIMessage identifies which Google API is disabled from the error
-// text so the remediation link matches the actual service that failed.
+// message or ErrorInfo metadata so the remediation link matches the actual
+// service that failed.
 func disabledAPIMessage(ge *googleapi.Error) string {
-	lower := strings.ToLower(ge.Message)
+	haystack := strings.ToLower(ge.Message + " " + detailService(ge))
 	apis := []struct {
 		needles []string
 		name    string
@@ -71,7 +143,7 @@ func disabledAPIMessage(ge *googleapi.Error) string {
 	}
 	for _, a := range apis {
 		for _, needle := range a.needles {
-			if strings.Contains(lower, needle) {
+			if strings.Contains(haystack, needle) {
 				return fmt.Sprintf("the %s is not enabled for this OAuth client's GCP project: "+
 					"enable it at https://console.cloud.google.com/apis/library/%s then retry",
 					a.name, a.service)

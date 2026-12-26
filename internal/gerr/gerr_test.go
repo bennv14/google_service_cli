@@ -2,6 +2,7 @@ package gerr
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"google.golang.org/api/googleapi"
@@ -118,6 +119,46 @@ func TestFriendly(t *testing.T) {
 			},
 			wantErr: "a required Google API is not enabled for this OAuth client's GCP project: enable it in Google Cloud Console (https://console.cloud.google.com/apis/library) then retry: googleapi: Error 403: SERVICE_DISABLED",
 		},
+		{
+			name: "403 service disabled via ErrorInfo details",
+			input: &googleapi.Error{
+				Code:    403,
+				Message: "Forbidden",
+				Details: []any{
+					map[string]any{
+						"@type":  "type.googleapis.com/google.rpc.ErrorInfo",
+						"reason": "SERVICE_DISABLED",
+						"metadata": map[string]any{
+							"service": "people.googleapis.com",
+						},
+					},
+				},
+			},
+			wantErr: "the People API is not enabled for this OAuth client's GCP project: enable it at https://console.cloud.google.com/apis/library/people.googleapis.com then retry: googleapi: Error 403: Forbidden\nDetails:\n[\n  {\n    \"@type\": \"type.googleapis.com/google.rpc.ErrorInfo\",\n    \"metadata\": {\n      \"service\": \"people.googleapis.com\"\n    },\n    \"reason\": \"SERVICE_DISABLED\"\n  }\n]",
+		},
+		{
+			name: "403 accessNotConfigured via Errors",
+			input: &googleapi.Error{
+				Code:    403,
+				Message: "Access Not Configured.",
+				Errors:  []googleapi.ErrorItem{{Reason: "accessNotConfigured"}},
+			},
+			wantErr: "a required Google API is not enabled for this OAuth client's GCP project: enable it in Google Cloud Console (https://console.cloud.google.com/apis/library) then retry: googleapi: Error 403: Access Not Configured.\nMore details:\nReason: accessNotConfigured, Message: \n",
+		},
+		{
+			name: "403 scope insufficient via ErrorInfo details",
+			input: &googleapi.Error{
+				Code:    403,
+				Message: "Permission denied.",
+				Details: []any{
+					map[string]any{
+						"@type":  "type.googleapis.com/google.rpc.ErrorInfo",
+						"reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+					},
+				},
+			},
+			wantErr: "missing OAuth scopes: run 'gsvc auth login' again to grant the new permissions: googleapi: Error 403: Permission denied.\nDetails:\n[\n  {\n    \"@type\": \"type.googleapis.com/google.rpc.ErrorInfo\",\n    \"reason\": \"ACCESS_TOKEN_SCOPE_INSUFFICIENT\"\n  }\n]",
+		},
 	}
 
 	for _, tt := range tests {
@@ -133,5 +174,58 @@ func TestFriendly(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestErrorClassifiers(t *testing.T) {
+	disabled := &googleapi.Error{
+		Code:    403,
+		Message: "Forbidden",
+		Details: []any{map[string]any{"reason": "SERVICE_DISABLED"}},
+	}
+	if !IsAPINotEnabled(disabled) {
+		t.Error("IsAPINotEnabled(disabled) = false, want true")
+	}
+	if IsInsufficientScope(disabled) {
+		t.Error("IsInsufficientScope(disabled) = true, want false")
+	}
+
+	scopeErr := &googleapi.Error{
+		Code:    403,
+		Message: "Forbidden",
+		Details: []any{map[string]any{"reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}},
+	}
+	if !IsInsufficientScope(scopeErr) {
+		t.Error("IsInsufficientScope(scopeErr) = false, want true")
+	}
+	if IsAPINotEnabled(scopeErr) {
+		t.Error("IsAPINotEnabled(scopeErr) = true, want false")
+	}
+}
+
+func TestDetailServicePrefersServiceDisabledErrorInfo(t *testing.T) {
+	err := &googleapi.Error{
+		Code:    403,
+		Message: "Forbidden",
+		Details: []any{
+			map[string]any{
+				"@type":  "type.googleapis.com/google.rpc.ErrorInfo",
+				"reason": "OTHER_REASON",
+				"metadata": map[string]any{
+					"service": "drive.googleapis.com",
+				},
+			},
+			map[string]any{
+				"@type":  "type.googleapis.com/google.rpc.ErrorInfo",
+				"reason": "SERVICE_DISABLED",
+				"metadata": map[string]any{
+					"service": "people.googleapis.com",
+				},
+			},
+		},
+	}
+	got := Friendly(err)
+	if got == nil || !strings.Contains(got.Error(), "People API") || !strings.Contains(got.Error(), "people.googleapis.com") {
+		t.Fatalf("Friendly() = %v, want People API from SERVICE_DISABLED ErrorInfo", got)
 	}
 }
