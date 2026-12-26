@@ -7,6 +7,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.3.0] - 2026-12-26
+
+### Added
+
+- **Google Docs (`gsvc docs`, alias `doc`)** (#25):
+  - **Read & Export**: `docs info <doc>` (`stat`) for metadata, revision ID,
+    URL, and hierarchical Document Tabs; `docs read <doc>` (`get`, `--tab`,
+    `--section`) as Markdown, plain text, or structured JSON (with heading
+    outline and UTF-16 ranges); `docs export <doc>` (`md`, `txt`, `pdf`,
+    `docx`, `html`) with atomic temp-file writes and binary-to-TTY guards.
+  - **Create & Write**: `docs create <title> [text...]`, `docs append`,
+    `docs insert` (`--at`), `docs replace` (`--tab`, `--match-case`),
+    `docs update` (`write`, `set`, `--revision`, `--force`), and `docs clear`.
+  - **Section / Heading Editing**: `docs section list|read|replace|append`
+    (`sec`) to inspect heading trees and edit individual sections surgically.
+  - **Interactive `$EDITOR` Workflow**: `docs edit <doc>` (`--dry-run`) using a
+    `0600` temporary Markdown file, optimistic concurrency via
+    `WriteControl.RequiredRevisionId`, and local edit recovery on API failure.
+  - Supports document IDs and Google Docs URLs (auto-extracting `?tab=...`),
+    recursive nested tab resolution, and a Markdown ↔ Docs engine powered by
+    `goldmark`.
+- **Google Chat account index config**: configurable
+  `defaults.chat_account_index` in `config.yaml` for generated Google Chat
+  space links (`/u/<n>/`) (#26).
+- **Documentation**: updated `README.md` and `USAGE.md` for Google Docs
+  commands/scopes and Google Chat thread targeting and account index options
+  (#25, #26).
+
+### Changed
+
+- **OAuth scopes**: `gsvc auth login` now also requests Google Docs scopes
+  (`documents`, `documents.readonly`). **Existing users must run
+  `gsvc auth login` again** and enable the *Google Docs API* in their OAuth
+  client's GCP project to use `gsvc docs`; existing commands continue to work
+  with current tokens (#25).
+- **Global `--output` / `-o` validation**: reject unknown output formats early
+  in root command setup before executing subcommands (#26).
+
+### Fixed
+
+- **Google Chat targeting, reactions, and query engine** (#26):
+  - Fixed `Engine.Message` read-state lookup so `IsMe`/`MentionsMe` populate
+    without an extra 404 round-trip.
+  - Supported full resource names, Chat web URLs, and short IDs (with
+    `--space`) on `chat thread` and `chat messages --thread`; validated ref
+    segments, rejected `%2F` path smuggling in URLs, and rejected conflicting
+    `--space` flags on destructive actions.
+  - Filtered `reactions.list` by `user.name` on `chat react --remove` and
+    matched emoji locally with VS16 fallback so multi-codepoint emoji
+    (VS16/ZWJ) are not corrupted.
+  - Short-circuited concurrent fan-out queries on global API errors
+    (401/403/429) while isolating per-space transient failures, and propagated
+    context cancellation cleanly.
+  - Added native cross-platform TTY detection (`TIOCGETA`/`TCGETS`/
+    `GetConsoleMode`) so non-TTY stdin such as `/dev/null` is never treated as
+    interactive.
+- **Google Chat attachment downloads & terminal rendering** (#26):
+  - Hardened attachment downloads with `O_CREATE|O_EXCL` atomic filename
+    reservation, temp-file atomic writes, `filepath.Rel` containment checks,
+    backslash/control-char/Windows reserved-name sanitization, UTF-8 boundary
+    truncation, and empty `ResourceName` guards.
+  - Sanitized ANSI/OSC/BiDi escape sequences across text output, table cells,
+    OSC 8 hyperlinks, and stderr warnings while keeping `-o json` `stdout`
+    pristine.
+- **Google API 403 error reporting**: inspected `Errors` and `ErrorInfo`
+  `Details` in `internal/gerr` so disabled-API 403 errors identify the exact
+  service (`Chat`, `People`, `Drive`, `Sheets`, or `Docs`) and link to its
+  Cloud Console activation page (#26).
+
 ## [v3.2.1] - 2026-12-25
 
 ### Fixed
@@ -305,7 +374,8 @@ First release.
 - Global flags: `--profile`, `--output`/`-o`, `--verbose`.
 - Build-time version injection surfaced by `gsvc version`.
 
-[Unreleased]: https://github.com/bennv14/google_service_cli/compare/v3.2.1...HEAD
+[Unreleased]: https://github.com/bennv14/google_service_cli/compare/v3.3.0...HEAD
+[v3.3.0]: https://github.com/bennv14/google_service_cli/compare/v3.2.1...v3.3.0
 [v3.2.1]: https://github.com/bennv14/google_service_cli/compare/v3.2.0...v3.2.1
 [v3.2.0]: https://github.com/bennv14/google_service_cli/compare/v3.1.1...v3.2.0
 [v3.1.1]: https://github.com/bennv14/google_service_cli/compare/v3.1.0...v3.1.1
