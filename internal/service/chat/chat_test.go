@@ -459,6 +459,40 @@ func TestDownloadMediaCleansUpOnStreamError(t *testing.T) {
 	}
 }
 
+func TestDownloadMediaPreservesExistingFileOnStreamError(t *testing.T) {
+	cl := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte("short"))
+	})
+
+	tmp := t.TempDir()
+	outPath := filepath.Join(tmp, "existing.pdf")
+	if err := os.WriteFile(outPath, []byte("original content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := cl.DownloadMedia(context.Background(), "spaces/A/messages/m1/attachments/att1/media", outPath)
+	if err == nil {
+		t.Fatal("expected error on truncated stream, got nil")
+	}
+
+	got, readErr := os.ReadFile(outPath)
+	if readErr != nil {
+		t.Fatalf("existing file must not be deleted on failed download: %v", readErr)
+	}
+	if string(got) != "original content" {
+		t.Fatalf("existing file corrupted: got %q, want %q", string(got), "original content")
+	}
+
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "existing.pdf" {
+		t.Fatalf("expected no leftover temp files, found %v", entries)
+	}
+}
+
 func TestMessageFieldsIncludesAttachments(t *testing.T) {
 	if !strings.Contains(messageFields, "attachment(") {
 		t.Fatalf("messageFields %q does not request attachment fields", messageFields)

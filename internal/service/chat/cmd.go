@@ -142,22 +142,29 @@ func addSpaceTypeFlag(c *cobra.Command, f *queryFlags) {
 	c.Flags().StringSliceVar(&f.types, "type", nil, "restrict to space types: space, dm, group")
 }
 
-// engine builds a query engine for a command. The directory shares the Chat
-// client's transport: it is the same OAuth token, just a second API.
-func engine(ctx context.Context, d *service.Deps, f *queryFlags) (*Engine, error) {
+// engineWithClient builds a query engine alongside its underlying Chat client
+// so callers that also download media do not construct a second HTTP client.
+func engineWithClient(ctx context.Context, d *service.Deps, f *queryFlags) (*Engine, *Client, error) {
 	hc, err := d.NewClient(ctx, OAuthScopes...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cl, err := NewClient(ctx, hc, testClientOpts...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dir, err := newDirectory(ctx, d, hc, f.refreshNames)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return NewEngine(cl, dir), nil
+	return NewEngine(cl, dir), cl, nil
+}
+
+// engine builds a query engine for a command. The directory shares the Chat
+// client's transport: it is the same OAuth token, just a second API.
+func engine(ctx context.Context, d *service.Deps, f *queryFlags) (*Engine, error) {
+	e, _, err := engineWithClient(ctx, d, f)
+	return e, err
 }
 
 // newChatWriter builds a Writer for message write commands, optionally wiring
@@ -272,8 +279,11 @@ func showsThreadTitles(d *service.Deps, f *queryFlags) bool {
 }
 
 func renderOpts(cmd *cobra.Command, group string, showLinks bool) RenderOpts {
-	tty := isTerminal(cmd.OutOrStdout())
-	return RenderOpts{Group: group, Color: tty, Hyperlinks: tty, ShowLinks: showLinks}
+	return newRenderOpts(isTerminal(cmd.OutOrStdout()), group, showLinks)
+}
+
+func newRenderOpts(tty bool, group string, showLinks bool) RenderOpts {
+	return RenderOpts{Group: group, Color: tty, Hyperlinks: tty && !showLinks, ShowLinks: showLinks}
 }
 
 // isTerminal reports whether w is an interactive terminal; colour and OSC 8
@@ -300,14 +310,18 @@ func isCharDevice(v any) bool {
 func report(cmd *cobra.Command, res Result) {
 	w := cmd.ErrOrStderr()
 	reportWarnings(w, res.Warnings)
-	for _, se := range res.Errors {
+	reportSpaceErrors(w, res.Errors)
+	fmt.Fprintln(w, res.Summary)
+}
+
+func reportSpaceErrors(w io.Writer, errs []SpaceError) {
+	for _, se := range errs {
 		name := se.SpaceName
 		if name == "" {
 			name = se.SpaceID
 		}
 		fmt.Fprintf(w, "warning: %s: %v\n", name, gerr.Friendly(se.Err))
 	}
-	fmt.Fprintln(w, res.Summary)
 }
 
 func reportWarnings(w io.Writer, msgs []string) {

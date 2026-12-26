@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	chatapi "google.golang.org/api/chat/v1"
 )
@@ -42,6 +43,20 @@ func TestResolveSpaceByID(t *testing.T) {
 	}
 	if api.listCalls != 0 {
 		t.Fatal("a raw space ID must not trigger spaces.list")
+	}
+}
+
+func TestResolveSpaceByBareID(t *testing.T) {
+	api := &fakeAPI{t: t, spaces: []*chatapi.Space{
+		{Name: "spaces/AAAA9GOspFY", DisplayName: "Engineering"},
+		{Name: "spaces/BBBB1234xyz", DisplayName: "General"},
+	}}
+	sp, err := NewEngine(api, nullDirectory{}).resolveSpace(context.Background(), "AAAA9GOspFY")
+	if err != nil {
+		t.Fatalf("resolveSpace(bare ID) error: %v", err)
+	}
+	if sp.Name != "spaces/AAAA9GOspFY" {
+		t.Fatalf("resolveSpace = %+v, want spaces/AAAA9GOspFY", sp)
 	}
 }
 
@@ -273,6 +288,41 @@ func TestSpacesWarnsWhenTheDirectoryFails(t *testing.T) {
 	}
 	if len(list.Warnings) != 1 {
 		t.Fatalf("warnings = %v, want one", list.Warnings)
+	}
+}
+
+func TestSpacesUnreadPreservesPerSpaceErrors(t *testing.T) {
+	api := &fakeAPI{
+		t: t,
+		spaces: []*chatapi.Space{
+			{Name: "spaces/A", DisplayName: "Alpha", SpaceType: "SPACE"},
+			{Name: "spaces/B", DisplayName: "Beta", SpaceType: "SPACE"},
+		},
+		readState: func(spaceName string) (string, time.Time, error) {
+			if spaceName == "spaces/B" {
+				return "", time.Time{}, errors.New("readstate denied")
+			}
+			return readStateFor(map[string]string{"spaces/A": "2026-07-20T00:00:00Z"})(spaceName)
+		},
+		messages: func(parent string, _ ListOpts) ([]*chatapi.Message, error) {
+			return []*chatapi.Message{
+				rawMsg("spaces/A/messages/t1.t1", "spaces/A/threads/t1", "users/1", "Linh", "unread", "2026-07-25T09:00:00Z"),
+			}, nil
+		},
+	}
+
+	list, err := NewEngine(api, nullDirectory{}).Spaces(context.Background(), Query{
+		UnreadOnly: true,
+		Now:        fixedTime(t, "2026-07-26T00:00:00Z"),
+	})
+	if err != nil {
+		t.Fatalf("Spaces(--unread) error: %v", err)
+	}
+	if len(list.Spaces) != 1 || list.Spaces[0].ID != "spaces/A" {
+		t.Fatalf("list.Spaces = %+v, want spaces/A", list.Spaces)
+	}
+	if len(list.Errors) != 1 || list.Errors[0].SpaceID != "spaces/B" {
+		t.Fatalf("list.Errors = %+v, want error for spaces/B", list.Errors)
 	}
 }
 

@@ -293,7 +293,7 @@ All filters combine freely.
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--space <s>` | | Space ID, display name, or a DM partner's email |
-| `--thread <name>` | | Thread resource name (`spaces/X/threads/Y`) |
+| `--thread <name>` | | Thread resource name (`spaces/X/threads/Y`), short ID, or URL (requires `--space`) |
 | `--since <t>` | | Lower time bound |
 | `--until <t>` | | Upper time bound |
 | `--unread` | | Only messages you have not read |
@@ -365,11 +365,13 @@ fetched so that a mention still arrives with the question it answers.
 
 ### `chat thread`
 
-Preset for `messages --thread <T> --limit 0` — reads one thread in full, with no
-message cap. Takes the thread ID as a positional argument.
+Preset for `messages --space <S> --thread <T> --limit 0` — reads one thread in
+full, with no message cap. Takes the thread ID (short ID, full resource name, or
+Chat URL) as a positional argument and requires `--space`.
 
 ```bash
-gsvc chat thread spaces/AAAA1111/threads/BBBB2222
+gsvc chat thread BBBB2222 --space "Engineering"
+gsvc chat thread spaces/AAAA1111/threads/BBBB2222 --space AAAA1111
 ```
 
 ### `chat threads`

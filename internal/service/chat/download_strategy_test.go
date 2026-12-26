@@ -68,4 +68,24 @@ func TestChatMediaStrategy_Download(t *testing.T) {
 	if err := nilStrat.Download(context.Background(), att, targetPath); err == nil || !strings.Contains(err.Error(), "chat media client not configured") {
 		t.Fatalf("expected client not configured error, got: %v", err)
 	}
+
+	// Test empty resourceName error without invoking client
+	called := false
+	emptyClient := &mockChatMediaClient{
+		downloadFunc: func(ctx context.Context, resourceName, targetPath string) error {
+			called = true
+			return nil
+		},
+	}
+	emptyStrat := NewChatMediaStrategy(emptyClient)
+	err := emptyStrat.Download(context.Background(), AttachmentInfo{
+		ContentName: "missing.png",
+		Source:      "UPLOADED_CONTENT",
+	}, targetPath)
+	if err == nil || !strings.Contains(err.Error(), "resourceName") {
+		t.Fatalf("expected missing resourceName error, got: %v", err)
+	}
+	if called {
+		t.Fatal("DownloadMedia must not be called when ResourceName is empty")
+	}
 }

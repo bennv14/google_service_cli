@@ -183,6 +183,7 @@ func (r Result) Rows() [][]string {
 // SpaceList is the output of `gsvc chat spaces`.
 type SpaceList struct {
 	Spaces   []SpaceInfo
+	Errors   []SpaceError
 	Warnings []string
 	Opts     RenderOpts
 }

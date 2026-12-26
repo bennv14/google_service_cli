@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // DownloadResult records the outcome of downloading one attachment.
@@ -61,25 +62,40 @@ func (d *Downloader) DownloadAll(ctx context.Context, attachments []AttachmentIn
 		return nil, fmt.Errorf("cannot use --out when message has multiple attachments; use --output-dir instead")
 	}
 
-	if outDir == "" {
-		outDir = "."
-	}
-	if err := os.MkdirAll(outDir, 0755); err != nil {
-		return nil, fmt.Errorf("failed to create output directory %q: %w", outDir, err)
+	if customOut != "" {
+		parent := filepath.Dir(customOut)
+		if parent != "" && parent != "." {
+			if err := os.MkdirAll(parent, 0o755); err != nil {
+				return nil, fmt.Errorf("failed to create output directory %q: %w", parent, err)
+			}
+		}
+	} else {
+		if outDir == "" {
+			outDir = "."
+		}
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			return nil, fmt.Errorf("failed to create output directory %q: %w", outDir, err)
+		}
 	}
 
+	usedNames := make(map[string]bool, len(attachments))
 	results := make([]DownloadResult, 0, len(attachments))
 	for i, att := range attachments {
 		targetPath := customOut
 		if targetPath == "" {
-			name := filepath.Base(filepath.Clean(att.ContentName))
-			if name == "" || name == "." || name == ".." || name == "/" || name == "\\" {
-				name = shortID(att.Name)
+			name := sanitizeAttachmentName(att.ContentName)
+			if name == "" {
+				name = sanitizeAttachmentName(shortID(att.Name))
 			}
-			if name == "" || name == "." || name == ".." || name == "/" || name == "\\" {
+			if name == "" {
 				name = fmt.Sprintf("attachment-%d", i+1)
 			}
+			name = deduplicateFilename(name, usedNames)
 			targetPath = filepath.Join(outDir, name)
+			if rel, err := filepath.Rel(outDir, targetPath); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				name = deduplicateFilename(fmt.Sprintf("attachment-%d", i+1), usedNames)
+				targetPath = filepath.Join(outDir, name)
+			}
 		}
 
 		res := DownloadResult{
@@ -92,4 +108,36 @@ func (d *Downloader) DownloadAll(ctx context.Context, attachments []AttachmentIn
 	}
 
 	return results, nil
+}
+
+// sanitizeAttachmentName neutralizes path traversal across both POSIX and
+// Windows path separators, returning "" if nothing safe remains.
+func sanitizeAttachmentName(raw string) string {
+	normalized := strings.ReplaceAll(raw, "\\", "/")
+	name := filepath.Base(filepath.Clean(normalized))
+	if name == "" || name == "." || name == ".." || name == "/" || name == "\\" {
+		return ""
+	}
+	return name
+}
+
+// deduplicateFilename ensures repeated attachment filenames in the same batch
+// (e.g. multiple pasted "image.png" screenshots) get unique names instead of
+// silently overwriting each other.
+func deduplicateFilename(name string, used map[string]bool) string {
+	key := strings.ToLower(name)
+	if !used[key] {
+		used[key] = true
+		return name
+	}
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	for n := 2; ; n++ {
+		candidate := fmt.Sprintf("%s-%d%s", stem, n, ext)
+		ck := strings.ToLower(candidate)
+		if !used[ck] {
+			used[ck] = true
+			return candidate
+		}
+	}
 }

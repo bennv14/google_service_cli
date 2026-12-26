@@ -93,7 +93,11 @@ func (e *Engine) Pins(ctx context.Context, q PinsQuery) (Result, error) {
 
 	var meID string
 	if len(refs) > 0 {
-		if id, err := e.userID(ctx, healthy[refs[0].spaceIdx].space.Name); err == nil {
+		healthySpaces := make([]*chatapi.Space, 0, len(healthy))
+		for _, h := range healthy {
+			healthySpaces = append(healthySpaces, h.space)
+		}
+		if id, err := e.userIDFromSpaces(ctx, healthySpaces); err == nil {
 			meID = id
 		}
 	}

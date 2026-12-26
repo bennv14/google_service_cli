@@ -722,8 +722,8 @@ func TestChatMessageDriveAttachmentDownloadSuggestsDriveCommand(t *testing.T) {
 			})
 		case "/v1/people:batchGet":
 			_ = json.NewEncoder(w).Encode(map[string]any{"responses": []any{}})
-		case "/v1/users/me/spaces/A/messages/t1.m1/spaceReadState":
-			http.NotFound(w, r)
+		case "/v1/users/me/spaces/A/spaceReadState":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "users/99/spaces/A/spaceReadState"})
 		default:
 			t.Errorf("unexpected HTTP request to %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -734,7 +734,9 @@ func TestChatMessageDriveAttachmentDownloadSuggestsDriveCommand(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	deps := testDeps(t, srv, "text", false, &out)
 	origNewClient := deps.NewClient
+	var clientCalls int
 	deps.NewClient = func(ctx context.Context, scopes ...string) (*http.Client, error) {
+		clientCalls++
 		for _, sc := range scopes {
 			if strings.Contains(sc, "drive") {
 				t.Errorf("unexpected drive OAuth scope requested: %q", sc)
@@ -750,6 +752,9 @@ func TestChatMessageDriveAttachmentDownloadSuggestsDriveCommand(t *testing.T) {
 	if err := cmd.ExecuteContext(context.Background()); err != nil {
 		t.Fatalf("cmd.ExecuteContext error: %v", err)
 	}
+	if clientCalls != 1 {
+		t.Errorf("NewClient called %d times, want 1", clientCalls)
+	}
 
 	entries, err := os.ReadDir(tmp)
 	if err != nil {
@@ -763,6 +768,230 @@ func TestChatMessageDriveAttachmentDownloadSuggestsDriveCommand(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "gsvc drive download drive-file-999") {
 		t.Errorf("stderr missing gsvc drive download suggestion:\n%s", errBuf.String())
+	}
+}
+
+func TestChatMessageDownloadTablePristineFriendlyErrorsAndFallbackName(t *testing.T) {
+	tmp := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/spaces/A/messages/t1.m1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":       "spaces/A/messages/t1.m1",
+				"text":       "Table download test",
+				"createTime": "2026-07-25T09:12:00Z",
+				"sender":     map[string]any{"name": "users/1", "displayName": "Linh", "type": "HUMAN"},
+				"attachment": []map[string]any{
+					{
+						"name":        "spaces/A/messages/t1.m1/attachments/att1",
+						"contentName": "",
+						"contentType": "text/plain",
+						"source":      "UPLOADED_CONTENT",
+						"attachmentDataRef": map[string]any{
+							"resourceName": "spaces/A/messages/t1.m1/attachments/att1/media",
+						},
+					},
+					{
+						"name":        "spaces/A/messages/t1.m1/attachments/att2",
+						"contentName": "secret.pdf",
+						"contentType": "application/pdf",
+						"source":      "UPLOADED_CONTENT",
+						"attachmentDataRef": map[string]any{
+							"resourceName": "spaces/A/messages/t1.m1/attachments/att2/media",
+						},
+					},
+				},
+			})
+		case "/v1/users/me/spaces/A/spaceReadState":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "users/1/spaces/A/spaceReadState"})
+		case "/v1/media/spaces/A/messages/t1.m1/attachments/att1/media":
+			_, _ = w.Write([]byte("ok bytes"))
+		case "/v1/media/spaces/A/messages/t1.m1/attachments/att2/media":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Forbidden"}}`))
+		case "/v1/people:batchGet":
+			_ = json.NewEncoder(w).Encode(map[string]any{"responses": []any{}})
+		default:
+			t.Errorf("unexpected HTTP request to %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var out, errBuf bytes.Buffer
+	deps := testDeps(t, srv, "table", true, &out)
+	origNewClient := deps.NewClient
+	var clientCalls int
+	deps.NewClient = func(ctx context.Context, scopes ...string) (*http.Client, error) {
+		clientCalls++
+		return origNewClient(ctx, scopes...)
+	}
+
+	cmd := New().Command(deps)
+	cmd.SetOut(&out)
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"message", "A/t1/m1", "--download", "--output-dir", tmp})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("cmd.ExecuteContext error: %v", err)
+	}
+
+	if clientCalls != 1 {
+		t.Errorf("NewClient called %d times, want 1", clientCalls)
+	}
+	if strings.Contains(out.String(), "Downloaded") {
+		t.Errorf("table stdout must stay pristine, got:\n%s", out.String())
+	}
+	if !strings.Contains(errBuf.String(), "Downloaded att1 ->") {
+		t.Errorf("stderr should use saved filename fallback when ContentName is empty, got:\n%s", errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "permission denied") {
+		t.Errorf("stderr should wrap download errors with gerr.Friendly, got:\n%s", errBuf.String())
+	}
+}
+
+func TestChatThreadRequiresSpaceFlag(t *testing.T) {
+	srv := chatServer(t)
+	var out, errBuf bytes.Buffer
+	cmd := New().Command(testDeps(t, srv, "text", false, &out))
+	cmd.SetOut(&out)
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"thread", "spaces/A/threads/t1"})
+	err := cmd.ExecuteContext(context.Background())
+	if err == nil || !strings.Contains(err.Error(), `required flag(s) "space" not set`) {
+		t.Fatalf("expected required flag space error, got %v", err)
+	}
+}
+
+func TestChatThreadRespectsExplicitLimitAndResolvesDisplayName(t *testing.T) {
+	var gotFilter string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/spaces":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"spaces": []map[string]any{
+					{"name": "spaces/A", "displayName": "Engineering", "spaceType": "SPACE", "spaceThreadingState": "THREADED_MESSAGES"},
+				},
+			})
+		case "/v1/spaces/A/messages":
+			gotFilter = r.URL.Query().Get("filter")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"messages": []map[string]any{
+					{
+						"name":       "spaces/A/messages/t1.m2",
+						"thread":     map[string]any{"name": "spaces/A/threads/t1"},
+						"createTime": "2026-06-02T09:00:00Z",
+						"text":       "newer reply",
+						"sender":     map[string]any{"name": "users/2", "type": "HUMAN"},
+					},
+					{
+						"name":       "spaces/A/messages/t1.t1",
+						"thread":     map[string]any{"name": "spaces/A/threads/t1"},
+						"createTime": "2026-06-01T09:00:00Z",
+						"text":       "opening message",
+						"sender":     map[string]any{"name": "users/1", "type": "HUMAN"},
+					},
+				},
+			})
+		case "/v1/spaces/A/messages/t1.t1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":       "spaces/A/messages/t1.t1",
+				"thread":     map[string]any{"name": "spaces/A/threads/t1"},
+				"createTime": "2026-06-01T09:00:00Z",
+				"text":       "opening message",
+				"sender":     map[string]any{"name": "users/1", "type": "HUMAN"},
+			})
+		case "/v1/users/me/spaces/A/spaceReadState":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "users/1/spaces/A/spaceReadState"})
+		case "/v1/people:batchGet":
+			_ = json.NewEncoder(w).Encode(map[string]any{"responses": []any{}})
+		default:
+			t.Errorf("unexpected HTTP request to %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var out, errBuf bytes.Buffer
+	cmd := New().Command(testDeps(t, srv, "json", true, &out))
+	cmd.SetOut(&out)
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"thread", "t1", "--space", "Engineering", "--limit", "1"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("cmd.ExecuteContext error: %v", err)
+	}
+	if want := `thread.name = "spaces/A/threads/t1"`; gotFilter != want {
+		t.Fatalf("filter = %q, want %q", gotFilter, want)
+	}
+	var groups []SpaceGroup
+	if err := json.Unmarshal(out.Bytes(), &groups); err != nil {
+		t.Fatalf("json.Unmarshal error: %v\n%s", err, out.String())
+	}
+	if len(groups) != 1 || len(groups[0].Threads) != 1 || len(groups[0].Threads[0].Messages) != 1 {
+		t.Fatalf("expected --limit 1 to return 1 message, got %+v", groups)
+	}
+	if groups[0].Threads[0].Messages[0].Text != "newer reply" {
+		t.Fatalf("got message %q, want newest message \"newer reply\"", groups[0].Threads[0].Messages[0].Text)
+	}
+}
+
+func TestChatSpacesUnreadReportsSpaceErrorsToStderrAndKeepsJSONPristine(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/spaces":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"spaces": []map[string]any{
+					{"name": "spaces/A", "displayName": "Alpha", "spaceType": "SPACE", "spaceThreadingState": "THREADED_MESSAGES"},
+					{"name": "spaces/B", "displayName": "BrokenSpace", "spaceType": "SPACE", "spaceThreadingState": "THREADED_MESSAGES"},
+				},
+			})
+		case "/v1/users/me/spaces/A/spaceReadState":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":         "users/99/spaces/A/spaceReadState",
+				"lastReadTime": "2026-07-20T00:00:00Z",
+			})
+		case "/v1/users/me/spaces/B/spaceReadState":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Forbidden"}}`))
+		case "/v1/spaces/A/messages":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"messages": []map[string]any{
+					{
+						"name":       "spaces/A/messages/t1.t1",
+						"thread":     map[string]any{"name": "spaces/A/threads/t1"},
+						"createTime": "2026-07-25T09:00:00Z",
+						"text":       "hello",
+						"sender":     map[string]any{"name": "users/1", "type": "HUMAN"},
+					},
+				},
+			})
+		case "/v1/people:batchGet":
+			_ = json.NewEncoder(w).Encode(map[string]any{"responses": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var out, errBuf bytes.Buffer
+	cmd := New().Command(testDeps(t, srv, "json", true, &out))
+	cmd.SetOut(&out)
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"spaces", "--unread"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("cmd.ExecuteContext error: %v", err)
+	}
+
+	var spaces []SpaceInfo
+	if err := json.Unmarshal(out.Bytes(), &spaces); err != nil {
+		t.Fatalf("stdout must stay valid JSON: %v\n%s", err, out.String())
+	}
+	if len(spaces) != 1 || spaces[0].ID != "spaces/A" {
+		t.Fatalf("spaces = %+v, want spaces/A", spaces)
+	}
+	if !strings.Contains(errBuf.String(), "BrokenSpace") || !strings.Contains(errBuf.String(), "permission denied") {
+		t.Fatalf("stderr should report failed space error, got:\n%s", errBuf.String())
 	}
 }
 

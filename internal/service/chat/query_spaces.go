@@ -60,6 +60,9 @@ func resolveSpace(ctx context.Context, api spaceResolver, ref string) (*chatapi.
 	var exact, partial []*chatapi.Space
 	lower := strings.ToLower(ref)
 	for _, sp := range spaces {
+		if sp.Name == "spaces/"+ref {
+			return sp, nil
+		}
 		name := strings.ToLower(sp.DisplayName)
 		switch {
 		case name == lower:
@@ -142,7 +145,7 @@ func (e *Engine) spaceNames(ctx context.Context, spaces []*chatapi.Space) map[st
 
 	// Our own ID is what keeps a DM from being named after us. Failing to learn
 	// it only risks a wrong-looking name, so it is not worth failing over.
-	meID, _ := e.userID(ctx, probe[0].Name)
+	meID, _ := e.userIDFromSpaces(ctx, probe)
 
 	senders := e.probeSenders(ctx, probe, meID)
 	ids := make([]string, 0, len(senders))
@@ -223,6 +226,7 @@ func (e *Engine) Spaces(ctx context.Context, q Query) (SpaceList, error) {
 			return SpaceList{}, err
 		}
 		var out SpaceList
+		out.Errors = res.Errors
 		out.Warnings = res.Warnings
 		for _, sg := range res.Spaces {
 			if sg.Space.UnreadCount == 0 {
@@ -238,6 +242,9 @@ func (e *Engine) Spaces(ctx context.Context, q Query) (SpaceList, error) {
 		return SpaceList{}, err
 	}
 	names := e.spaceNames(ctx, spaces)
+	if ctx.Err() != nil {
+		return SpaceList{}, ctx.Err()
+	}
 	out := SpaceList{Spaces: make([]SpaceInfo, 0, len(spaces))}
 	for _, sp := range spaces {
 		name := sp.DisplayName

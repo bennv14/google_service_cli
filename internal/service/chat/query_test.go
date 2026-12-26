@@ -327,7 +327,7 @@ func TestEngineMessageFetchesAndResolvesSingleMessage(t *testing.T) {
 	}
 
 	eng := NewEngine(api, dir)
-	sm, err := eng.Message(context.Background(), "spaces/AAAA/messages/t1.m1", "0")
+	sm, err := eng.Message(context.Background(), "spaces/AAAA/messages/t1.m1")
 	if err != nil {
 		t.Fatalf("Engine.Message error: %v", err)
 	}
@@ -339,6 +339,183 @@ func TestEngineMessageFetchesAndResolvesSingleMessage(t *testing.T) {
 	}
 	if sm.Message.Sender.Email != "person@example.com" {
 		t.Errorf("sender email = %q, want person@example.com", sm.Message.Sender.Email)
+	}
+}
+
+func TestEngineMessageResolvesUserIDFromSpaceName(t *testing.T) {
+	var gotSpace string
+	api := &fakeAPI{
+		getMessage: func(name string) (*chatapi.Message, error) {
+			return &chatapi.Message{
+				Name:       name,
+				CreateTime: "2026-08-19T12:00:00Z",
+				Text:       "Hi @me",
+				Sender:     &chatapi.User{Name: "users/42", DisplayName: "Me", Type: "HUMAN"},
+				Annotations: []*chatapi.Annotation{{
+					Type:        "USER_MENTION",
+					UserMention: &chatapi.UserMentionMetadata{User: &chatapi.User{Name: "users/42"}},
+				}},
+			}, nil
+		},
+		readState: func(spaceName string) (string, time.Time, error) {
+			gotSpace = spaceName
+			return "users/42/" + spaceName + "/spaceReadState", time.Time{}, nil
+		},
+	}
+
+	sm, err := NewEngine(api, nullDirectory{}).Message(context.Background(), "spaces/AAAA/messages/t1.m1")
+	if err != nil {
+		t.Fatalf("Engine.Message error: %v", err)
+	}
+	if gotSpace != "spaces/AAAA" {
+		t.Fatalf("SpaceReadState space = %q, want %q", gotSpace, "spaces/AAAA")
+	}
+	if !sm.Message.Sender.IsMe {
+		t.Errorf("Sender.IsMe = false, want true")
+	}
+	if !sm.Message.MentionsMe {
+		t.Errorf("MentionsMe = false, want true")
+	}
+}
+
+func TestEngineRunThreadRequiresSpace(t *testing.T) {
+	api := &fakeAPI{
+		t: t,
+		spaces: []*chatapi.Space{
+			{Name: "spaces/A", DisplayName: "Alpha"},
+		},
+		messages: func(parent string, _ ListOpts) ([]*chatapi.Message, error) {
+			t.Fatalf("unexpected ListMessages(%q) when --space is missing", parent)
+			return nil, nil
+		},
+	}
+
+	_, err := NewEngine(api, nullDirectory{}).Run(context.Background(), Query{
+		Thread: "spaces/A/threads/t1",
+		Now:    fixedTime(t, "2026-07-26T00:00:00Z"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "--space") {
+		t.Fatalf("expected --space required error, got %v", err)
+	}
+}
+
+func TestEngineRunThreadResolvesDisplayNameWithoutSevenDayCutoff(t *testing.T) {
+	var gotParent, gotFilter string
+	api := &fakeAPI{
+		t: t,
+		spaces: []*chatapi.Space{
+			{Name: "spaces/A", DisplayName: "Alpha"},
+			{Name: "spaces/B", DisplayName: "Beta"},
+		},
+		readState: readStateFor(nil),
+		messages: func(parent string, o ListOpts) ([]*chatapi.Message, error) {
+			gotParent = parent
+			gotFilter = o.Filter
+			return []*chatapi.Message{
+				rawMsg("spaces/A/messages/t1.t1", "spaces/A/threads/t1", "users/1", "Linh", "old thread root", "2026-06-01T09:00:00Z"),
+			}, nil
+		},
+	}
+
+	res, err := NewEngine(api, nullDirectory{}).Run(context.Background(), Query{
+		Space:  "Alpha",
+		Thread: "t1",
+		Now:    fixedTime(t, "2026-07-26T00:00:00Z"),
+	})
+	if err != nil {
+		t.Fatalf("Engine.Run error: %v", err)
+	}
+	if gotParent != "spaces/A" {
+		t.Fatalf("scanned space = %q, want spaces/A", gotParent)
+	}
+	if want := `thread.name = "spaces/A/threads/t1"`; gotFilter != want {
+		t.Fatalf("filter = %q, want %q (must not add 7-day cutoff)", gotFilter, want)
+	}
+	if res.Summary.Messages != 1 {
+		t.Fatalf("Summary.Messages = %d, want 1", res.Summary.Messages)
+	}
+}
+
+func TestEngineRunThreadSpaceConflict(t *testing.T) {
+	api := &fakeAPI{
+		t: t,
+		spaces: []*chatapi.Space{
+			{Name: "spaces/A", DisplayName: "Alpha"},
+		},
+		messages: func(parent string, _ ListOpts) ([]*chatapi.Message, error) {
+			t.Fatalf("unexpected ListMessages(%q) on conflicting space/thread", parent)
+			return nil, nil
+		},
+	}
+
+	_, err := NewEngine(api, nullDirectory{}).Run(context.Background(), Query{
+		Space:  "Alpha",
+		Thread: "spaces/B/threads/t1",
+		Now:    fixedTime(t, "2026-07-26T00:00:00Z"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "conflicts") {
+		t.Fatalf("expected space/thread conflict error, got %v", err)
+	}
+}
+
+func TestEngineRunReturnsErrorOnContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	api := &fakeAPI{
+		t: t,
+		spaces: []*chatapi.Space{
+			{Name: "spaces/A", DisplayName: "Alpha"},
+			{Name: "spaces/B", DisplayName: "Beta"},
+		},
+		readState: readStateFor(nil),
+		messages: func(parent string, _ ListOpts) ([]*chatapi.Message, error) {
+			cancel()
+			return nil, context.Canceled
+		},
+	}
+
+	_, err := NewEngine(api, nullDirectory{}).Run(ctx, Query{
+		Now: fixedTime(t, "2026-07-26T00:00:00Z"),
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Engine.Run err = %v, want context.Canceled", err)
+	}
+}
+
+func TestEngineRunMentionsFallsBackWhenFirstSpaceReadStateFails(t *testing.T) {
+	api := &fakeAPI{
+		t: t,
+		spaces: []*chatapi.Space{
+			{Name: "spaces/BAD", DisplayName: "Broken"},
+			{Name: "spaces/OK", DisplayName: "Healthy"},
+		},
+		readState: func(spaceName string) (string, time.Time, error) {
+			if spaceName == "spaces/BAD" {
+				return "", time.Time{}, errors.New("403 forbidden")
+			}
+			return meUser + "/" + spaceName + "/spaceReadState", time.Time{}, nil
+		},
+		messages: func(parent string, _ ListOpts) ([]*chatapi.Message, error) {
+			if parent == "spaces/BAD" {
+				return nil, errors.New("403 forbidden")
+			}
+			return []*chatapi.Message{
+				rawMsg("spaces/OK/messages/t1.t1", "spaces/OK/threads/t1", "users/1", "Linh", "ping @me", "2026-07-25T09:00:00Z", meUser),
+			}, nil
+		},
+	}
+
+	res, err := NewEngine(api, nullDirectory{}).Run(context.Background(), Query{
+		MentionsMe: true,
+		Now:        fixedTime(t, "2026-07-26T00:00:00Z"),
+	})
+	if err != nil {
+		t.Fatalf("Engine.Run should fall back to spaces[1] for userID, got err: %v", err)
+	}
+	if res.Summary.Messages != 1 {
+		t.Fatalf("Summary.Messages = %d, want 1", res.Summary.Messages)
+	}
+	if len(res.Errors) != 1 || res.Errors[0].SpaceID != "spaces/BAD" {
+		t.Fatalf("expected spaces/BAD error recorded, got %+v", res.Errors)
 	}
 }
 

@@ -314,3 +314,101 @@ func TestDownloader_DownloadAll_PartialFailure(t *testing.T) {
 		t.Errorf("expected result[2] to fail with gsvc drive download hint, got: %v", results[2].Err)
 	}
 }
+
+func TestDownloader_DownloadAll_DeduplicatesDuplicateFilenames(t *testing.T) {
+	tmpDir := t.TempDir()
+	chatMock := &mockChatMediaClient{
+		downloadFunc: func(ctx context.Context, resourceName, targetPath string) error {
+			return os.WriteFile(targetPath, []byte("data:"+resourceName), 0o644)
+		},
+	}
+
+	dl := NewDownloader(NewChatMediaStrategy(chatMock))
+	atts := []AttachmentInfo{
+		{Name: "a1", ContentName: "image.png", Source: "UPLOADED_CONTENT", ResourceName: "res-1"},
+		{Name: "a2", ContentName: "image.png", Source: "UPLOADED_CONTENT", ResourceName: "res-2"},
+		{Name: "a3", ContentName: "image.png", Source: "UPLOADED_CONTENT", ResourceName: "res-3"},
+	}
+
+	results, err := dl.DownloadAll(context.Background(), atts, tmpDir, "")
+	if err != nil {
+		t.Fatalf("DownloadAll error: %v", err)
+	}
+	wantPaths := []string{
+		filepath.Join(tmpDir, "image.png"),
+		filepath.Join(tmpDir, "image-2.png"),
+		filepath.Join(tmpDir, "image-3.png"),
+	}
+	for i, want := range wantPaths {
+		if results[i].Err != nil {
+			t.Fatalf("result[%d] error: %v", i, results[i].Err)
+		}
+		if results[i].LocalPath != want {
+			t.Errorf("result[%d].LocalPath = %q, want %q", i, results[i].LocalPath, want)
+		}
+		got, err := os.ReadFile(want)
+		if err != nil {
+			t.Fatalf("ReadFile(%q): %v", want, err)
+		}
+		if string(got) != "data:"+atts[i].ResourceName {
+			t.Errorf("%q content = %q, want %q", want, string(got), "data:"+atts[i].ResourceName)
+		}
+	}
+}
+
+func TestDownloader_DownloadAll_CustomOutCreatesParentDir(t *testing.T) {
+	tmpDir := t.TempDir()
+	unusedOutDir := filepath.Join(tmpDir, "should-not-be-created")
+	customFile := filepath.Join(tmpDir, "nested", "dir", "invoice.pdf")
+
+	chatMock := &mockChatMediaClient{
+		downloadFunc: func(ctx context.Context, resourceName, targetPath string) error {
+			return os.WriteFile(targetPath, []byte("pdf bytes"), 0o644)
+		},
+	}
+
+	dl := NewDownloader(NewChatMediaStrategy(chatMock))
+	atts := []AttachmentInfo{
+		{Name: "a1", ContentName: "orig.pdf", Source: "UPLOADED_CONTENT", ResourceName: "res-1"},
+	}
+
+	results, err := dl.DownloadAll(context.Background(), atts, unusedOutDir, customFile)
+	if err != nil {
+		t.Fatalf("DownloadAll error: %v", err)
+	}
+	if len(results) != 1 || results[0].Err != nil {
+		t.Fatalf("unexpected results: %+v", results)
+	}
+	if _, err := os.Stat(customFile); err != nil {
+		t.Fatalf("expected %q to exist: %v", customFile, err)
+	}
+	if _, err := os.Stat(unusedOutDir); !os.IsNotExist(err) {
+		t.Errorf("expected unused outDir %q not to be created when --out is set", unusedOutDir)
+	}
+}
+
+func TestDownloader_DownloadAll_SanitizesBackslashesAndFallbackName(t *testing.T) {
+	tmpDir := t.TempDir()
+	chatMock := &mockChatMediaClient{
+		downloadFunc: func(ctx context.Context, resourceName, targetPath string) error {
+			return os.WriteFile(targetPath, []byte("safe"), 0o644)
+		},
+	}
+
+	dl := NewDownloader(NewChatMediaStrategy(chatMock))
+	atts := []AttachmentInfo{
+		{Name: "a1", ContentName: `..\..\evil.txt`, Source: "UPLOADED_CONTENT", ResourceName: "res-1"},
+		{Name: `spaces/s/messages/m/attachments/..\escaped.bin`, ContentName: "", Source: "UPLOADED_CONTENT", ResourceName: "res-2"},
+	}
+
+	results, err := dl.DownloadAll(context.Background(), atts, tmpDir, "")
+	if err != nil {
+		t.Fatalf("DownloadAll error: %v", err)
+	}
+	if results[0].LocalPath != filepath.Join(tmpDir, "evil.txt") {
+		t.Errorf("result[0].LocalPath = %q, want %q", results[0].LocalPath, filepath.Join(tmpDir, "evil.txt"))
+	}
+	if results[1].LocalPath != filepath.Join(tmpDir, "escaped.bin") {
+		t.Errorf("result[1].LocalPath = %q, want %q", results[1].LocalPath, filepath.Join(tmpDir, "escaped.bin"))
+	}
+}

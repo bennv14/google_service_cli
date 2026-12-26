@@ -175,6 +175,52 @@ func TestQualifyMessage(t *testing.T) {
 			want:  "spaces/AAAA9GOspFY/messages/t-uT1uhCWAg.emH4eHFJkeY",
 		},
 		{
+			name:  "3-segment ID with matching bare space flag",
+			ref:   "AAAA9GOspFY/t-uT1uhCWAg/emH4eHFJkeY",
+			space: "AAAA9GOspFY",
+			want:  "spaces/AAAA9GOspFY/messages/t-uT1uhCWAg.emH4eHFJkeY",
+		},
+		{
+			name:      "3-segment ID with conflicting space flag",
+			ref:       "AAAA9GOspFY/t-uT1uhCWAg/emH4eHFJkeY",
+			space:     "BBBB1234xyz",
+			wantError: true,
+		},
+		{
+			name:      "canonical name with conflicting space flag",
+			ref:       "spaces/AAAA9GOspFY/messages/t-uT1uhCWAg.emH4eHFJkeY",
+			space:     "spaces/BBBB1234xyz",
+			wantError: true,
+		},
+		{
+			name:      "URL with conflicting space flag",
+			ref:       "https://chat.google.com/room/AAAA9GOspFY/t-uT1uhCWAg/emH4eHFJkeY",
+			space:     "BBBB1234xyz",
+			wantError: true,
+		},
+		{
+			name:      "short ref mixing slash and dot rejected",
+			ref:       "t1/m1.extra",
+			space:     "AAAA9GOspFY",
+			wantError: true,
+		},
+		{
+			name:      "path traversal segment in 3-segment ID rejected",
+			ref:       "../t1/m1",
+			wantError: true,
+		},
+		{
+			name:      "query delimiter in 3-segment ID rejected",
+			ref:       "AAAA9GOspFY/t1?x=1/m1",
+			wantError: true,
+		},
+		{
+			name:      "invalid space flag with short ID rejected",
+			ref:       "t1.m1",
+			space:     "../evil",
+			wantError: true,
+		},
+		{
 			name:      "short ID without space flag",
 			ref:       "t-uT1uhCWAg.emH4eHFJkeY",
 			wantError: true,

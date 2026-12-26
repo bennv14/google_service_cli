@@ -460,3 +460,116 @@ func TestPinResultText(t *testing.T) {
 		t.Fatalf("unpinned Text = %q, want %q", got, want)
 	}
 }
+
+func TestSpaceListTextShowLinks(t *testing.T) {
+	sl := SpaceList{
+		Spaces: []SpaceInfo{
+			{ID: "spaces/A", Name: "Alpha", Type: "SPACE", Link: "https://chat.google.com/u/0/app/chat/A"},
+			{ID: "spaces/DM", Name: "Linh Tran", Type: "DIRECT_MESSAGE", Link: "https://chat.google.com/u/0/app/chat/DM"},
+		},
+		Opts: RenderOpts{ShowLinks: true},
+	}
+	var buf bytes.Buffer
+	if err := sl.Text(&buf); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"  https://chat.google.com/u/0/app/chat/A\n",
+		"  https://chat.google.com/u/0/app/chat/DM\n",
+	} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("SpaceList --links missing %q:\n%s", want, buf.String())
+		}
+	}
+}
+
+func TestTextGroupFlatShowLinks(t *testing.T) {
+	r := threadedResult(t)
+	r.Spaces[0].Threads[0].Messages[0].Link = "https://chat.google.com/room/A/t1/t1"
+	r.Opts = RenderOpts{Group: "flat", ShowLinks: true}
+
+	var buf bytes.Buffer
+	if err := r.Text(&buf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "https://chat.google.com/room/A/t1/t1") {
+		t.Fatalf("flat --links output missing message URL:\n%s", buf.String())
+	}
+}
+
+func TestNewRenderOptsDisablesHyperlinksWhenShowLinksSet(t *testing.T) {
+	withLinks := newRenderOpts(true, "", true)
+	if withLinks.Hyperlinks {
+		t.Errorf("Hyperlinks = true when ShowLinks is set, want false")
+	}
+	if !withLinks.ShowLinks || !withLinks.Color {
+		t.Errorf("unexpected opts: %+v", withLinks)
+	}
+
+	withoutLinks := newRenderOpts(true, "", false)
+	if !withoutLinks.Hyperlinks || withoutLinks.ShowLinks || !withoutLinks.Color {
+		t.Errorf("unexpected opts without --links: %+v", withoutLinks)
+	}
+}
+
+func TestRenderSanitizesTerminalEscapeSequences(t *testing.T) {
+	r := Result{
+		Spaces: []SpaceGroup{{
+			Space: SpaceInfo{
+				ID:        "spaces/A",
+				Name:      "Alpha\x1b[31mEvil\x1b[0m",
+				Type:      "SPACE",
+				Threading: "THREADED_MESSAGES",
+				Link:      "https://chat.google.com/u/0/app/chat/A\x1b\\\x1b]52;c;YWJj\x07",
+			},
+			Threads: []ThreadGroup{{
+				Thread: ThreadInfo{
+					ID:         "spaces/A/threads/t1",
+					Title:      "Title \x1b]52;c;cHdu\x07 safe",
+					HeadSender: "Alice\x1b[2J",
+					headKnown:  true,
+					Link:       "https://chat.google.com/room/A/t1/t1",
+				},
+				Messages: []MessageInfo{{
+					ID:         "A/t1/m1",
+					CreateTime: at(t, "09:12"),
+					Sender:     Sender{Name: "Bob\x1b[31mSpoof\x1b[0m"},
+					Text:       "hello \x1b[31mred\x1b[0m \x1b]52;c;YWJj\x07 world\rspoof",
+					Attachments: []AttachmentInfo{{
+						ContentName: "doc\x1b[31m.pdf",
+						ContentType: "application/pdf\x07",
+						DownloadURI: "https://chat.google.com/dl\x1b[31m",
+					}},
+					Link: "https://chat.google.com/room/A/t1/m1",
+				}},
+			}},
+		}},
+		Opts: RenderOpts{ShowLinks: true},
+	}
+
+	var buf bytes.Buffer
+	if err := r.Text(&buf); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if strings.ContainsAny(out, "\x1b\x07\r") {
+		t.Fatalf("rendered text contains raw terminal control characters:\n%q", out)
+	}
+	if strings.Contains(out, "52;c;") {
+		t.Fatalf("rendered text leaked OSC 52 payload:\n%q", out)
+	}
+	for _, want := range []string{"AlphaEvil", "Alice", "Title safe", "BobSpoof", "hello red worldspoof", "doc.pdf"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected sanitized content %q in output:\n%s", want, out)
+		}
+	}
+
+	// Verify hyper() strips escape sequences from remote SpaceUri so it cannot
+	// break out of OSC 8 or inject OSC 52.
+	opts := RenderOpts{Hyperlinks: true}
+	h := opts.hyper("https://chat.google.com/a\x1b\\\x1b]52;c;YWJj\x07", "label")
+	wantHyper := "\x1b]8;;https://chat.google.com/a\x1b\\label\x1b]8;;\x1b\\"
+	if h != wantHyper {
+		t.Fatalf("hyper() = %q, want %q", h, wantHyper)
+	}
+}

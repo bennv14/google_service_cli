@@ -205,7 +205,7 @@ func (w *Writer) React(ctx context.Context, msgRef, emoji string, opt ReactOpts)
 		return ReactionResult{}, fmt.Errorf("the Chat API did not resolve users/me to a numeric ID (got %q)", rsName)
 	}
 
-	filter := fmt.Sprintf("emoji.unicode = %q", emoji)
+	filter := fmt.Sprintf("user.name = %q", meID)
 	reactions, err := w.api.ListReactions(ctx, msgName, filter)
 	if err != nil {
 		return ReactionResult{}, err
@@ -406,8 +406,11 @@ func (w *Writer) resolveSendTarget(ctx context.Context, opt SendOpts) (spaceName
 
 func (w *Writer) resolveMessageName(ctx context.Context, msgRef, spaceRef string) (msgName, resolvedSpace string, err error) {
 	if spaceRef != "" {
-		if _, ok := splitSpaceName(spaceRef); ok {
-			resolvedSpace = spaceRef
+		if strings.HasPrefix(spaceRef, "spaces/") {
+			resolvedSpace, err = qualifySpaceID(spaceRef)
+			if err != nil {
+				return "", "", err
+			}
 		} else {
 			sp, err := resolveSpace(ctx, w.api, spaceRef)
 			if err != nil {
@@ -424,7 +427,12 @@ func (w *Writer) resolveMessageName(ctx context.Context, msgRef, spaceRef string
 		// back to GetMessage.
 		trimmed := strings.TrimSpace(msgRef)
 		parts := strings.Split(trimmed, "/")
-		if len(parts) == 4 && parts[0] == "spaces" && parts[1] != "" && parts[2] == "messages" && parts[3] != "" {
+		if len(parts) == 4 && parts[0] == "spaces" && parts[2] == "messages" &&
+			isValidSpaceIDSegment(parts[1]) && isValidSpaceIDSegment(parts[3]) {
+			msgSpace := "spaces/" + parts[1]
+			if resolvedSpace != "" && msgSpace != resolvedSpace {
+				return "", "", fmt.Errorf("message target space %s conflicts with --space %s", msgSpace, resolvedSpace)
+			}
 			return trimmed, resolvedSpace, nil
 		}
 		return "", "", err
@@ -469,19 +477,22 @@ func resolveThreadRef(ref, resolvedSpace string) (spaceName, threadName string, 
 		for i, part := range parts {
 			if part == "room" && len(parts) >= i+3 {
 				sid, tid := parts[i+1], parts[i+2]
+				if !isValidSpaceIDSegment(sid) || !isValidSpaceIDSegment(tid) {
+					return "", "", fmt.Errorf("invalid chat thread URL %q: invalid space or thread ID", ref)
+				}
 				return "spaces/" + sid, "spaces/" + sid + "/threads/" + tid, nil
 			}
 		}
 		return "", "", fmt.Errorf("invalid chat thread URL %q: expected path containing /room/{spaceId}/{threadId}", ref)
 	}
 	if strings.HasPrefix(ref, "spaces/") {
-		sid, _, ok := splitThreadName(ref)
-		if !ok {
+		sid, tid, ok := splitThreadName(ref)
+		if !ok || !isValidSpaceIDSegment(sid) || !isValidSpaceIDSegment(tid) {
 			return "", "", fmt.Errorf("invalid thread resource name %q: expected format spaces/{spaceId}/threads/{threadId}", ref)
 		}
 		return "spaces/" + sid, ref, nil
 	}
-	if strings.Contains(ref, "/") {
+	if strings.Contains(ref, "/") || !isValidSpaceIDSegment(ref) {
 		return "", "", fmt.Errorf("invalid thread ID %q: expected spaces/{spaceId}/threads/{threadId}, URL, or short thread ID with --space", ref)
 	}
 	sid, ok := splitSpaceName(resolvedSpace)

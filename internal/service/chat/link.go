@@ -147,10 +147,30 @@ func qualifyMessage(ref, spaceFlag string) (string, error) {
 		return "", fmt.Errorf("message ID cannot be empty")
 	}
 
+	var normalizedSpace string
+	if spaceFlag != "" {
+		s, err := qualifySpaceID(spaceFlag)
+		if err != nil {
+			return "", err
+		}
+		normalizedSpace = s
+	}
+
+	buildAndCheck := func(sid, tid, mid string) (string, error) {
+		if !isValidSpaceIDSegment(sid) || !isValidSpaceIDSegment(tid) || !isValidSpaceIDSegment(mid) {
+			return "", fmt.Errorf("invalid message ID %q", ref)
+		}
+		msgSpace := "spaces/" + sid
+		if normalizedSpace != "" && msgSpace != normalizedSpace {
+			return "", fmt.Errorf("message target space %s conflicts with --space %s", msgSpace, normalizedSpace)
+		}
+		return fmt.Sprintf("spaces/%s/messages/%s.%s", sid, tid, mid), nil
+	}
+
 	// 1. Full resource name: spaces/{sid}/messages/{tid}.{mid}
 	if strings.HasPrefix(ref, "spaces/") {
-		if _, _, _, ok := splitMessageName(ref); ok {
-			return ref, nil
+		if sid, tid, mid, ok := splitMessageName(ref); ok {
+			return buildAndCheck(sid, tid, mid)
 		}
 		return "", fmt.Errorf("invalid message resource name %q: expected format spaces/{spaceId}/messages/{threadId}.{messageId}", ref)
 	}
@@ -165,8 +185,7 @@ func qualifyMessage(ref, spaceFlag string) (string, error) {
 		// Find "room" segment in URL path: .../room/{sid}/{tid}/{mid}
 		for i, part := range parts {
 			if part == "room" && len(parts) >= i+4 {
-				sid, tid, mid := parts[i+1], parts[i+2], parts[i+3]
-				return fmt.Sprintf("spaces/%s/messages/%s.%s", sid, tid, mid), nil
+				return buildAndCheck(parts[i+1], parts[i+2], parts[i+3])
 			}
 		}
 		return "", fmt.Errorf("invalid chat message URL %q: expected path containing /room/{spaceId}/{threadId}/{messageId}", ref)
@@ -175,26 +194,22 @@ func qualifyMessage(ref, spaceFlag string) (string, error) {
 	// 3. 3-segment format: sid/tid/mid
 	parts := strings.Split(ref, "/")
 	if len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != "" {
-		return fmt.Sprintf("spaces/%s/messages/%s.%s", parts[0], parts[1], parts[2]), nil
+		return buildAndCheck(parts[0], parts[1], parts[2])
 	}
 
 	// 4. Short form with space flag
-	if spaceFlag != "" {
-		sid := spaceFlag
-		if s, ok := splitSpaceName(spaceFlag); ok {
-			sid = s
-		}
-		sid = strings.TrimPrefix(sid, "spaces/")
+	if normalizedSpace != "" {
+		sid, _ := splitSpaceName(normalizedSpace)
 
-		// Could be "tid.mid" or "tid/mid"
-		if strings.Contains(ref, ".") {
+		// Could be "tid.mid" (no slashes) or "tid/mid"
+		if !strings.Contains(ref, "/") && strings.Contains(ref, ".") {
 			t, m, found := strings.Cut(ref, ".")
-			if found && t != "" && m != "" {
-				return fmt.Sprintf("spaces/%s/messages/%s.%s", sid, t, m), nil
+			if found && t != "" && m != "" && !strings.Contains(m, ".") {
+				return buildAndCheck(sid, t, m)
 			}
 		}
-		if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
-			return fmt.Sprintf("spaces/%s/messages/%s.%s", sid, parts[0], parts[1]), nil
+		if len(parts) == 2 && parts[0] != "" && parts[1] != "" && !strings.Contains(parts[0], ".") && !strings.Contains(parts[1], ".") {
+			return buildAndCheck(sid, parts[0], parts[1])
 		}
 	}
 

@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -117,9 +118,23 @@ func (e *Engine) Run(ctx context.Context, q Query) (Result, error) {
 		now = time.Now()
 	}
 
+	if q.Thread != "" && q.Space == "" {
+		return Result{}, errors.New("--space is required when filtering by --thread")
+	}
+
 	spaces, err := e.selectSpaces(ctx, q)
 	if err != nil {
 		return Result{}, err
+	}
+	if q.Thread != "" && len(spaces) > 0 {
+		threadSpace, threadName, err := resolveThreadRef(q.Thread, spaces[0].Name)
+		if err != nil {
+			return Result{}, err
+		}
+		if threadSpace != spaces[0].Name {
+			return Result{}, fmt.Errorf("--thread space %s conflicts with --space %s", threadSpace, spaces[0].Name)
+		}
+		q.Thread = threadName
 	}
 
 	// Scanning every space with no lower bound would drag in all history, so
@@ -139,12 +154,18 @@ func (e *Engine) Run(ctx context.Context, q Query) (Result, error) {
 	var readErrs []SpaceError
 	if q.UnreadOnly {
 		readAt, readErrs = e.readStates(ctx, spaces)
+		if ctx.Err() != nil {
+			return Result{}, ctx.Err()
+		}
 		spaces = withReadMarker(spaces, readAt)
 	}
 	var meID string
 	if len(spaces) > 0 {
-		id, err := e.userID(ctx, spaces[0].Name)
+		id, err := e.userIDFromSpaces(ctx, spaces)
 		if err != nil {
+			if ctx.Err() != nil {
+				return Result{}, ctx.Err()
+			}
 			if q.UnreadOnly || q.MentionsMe {
 				return Result{}, fmt.Errorf("cannot determine your own user ID, "+
 					"which --unread and --mention-me need: %w", err)
@@ -155,6 +176,9 @@ func (e *Engine) Run(ctx context.Context, q Query) (Result, error) {
 	}
 
 	scans, spaceErrs := e.scanSpaces(ctx, spaces, q, since, now, readAt, meID)
+	if ctx.Err() != nil {
+		return Result{}, ctx.Err()
+	}
 	spaceErrs = append(readErrs, spaceErrs...)
 	scans = applyLimit(scans, q.Limit)
 	e.resolveNames(ctx, scans)
@@ -290,6 +314,24 @@ func (e *Engine) userID(ctx context.Context, anySpace string) (string, error) {
 	return e.meID, nil
 }
 
+// userIDFromSpaces probes spaces in order until one SpaceReadState call
+// resolves the caller's numeric user ID, so one inaccessible space does not
+// break workspace-wide queries.
+func (e *Engine) userIDFromSpaces(ctx context.Context, spaces []*chatapi.Space) (string, error) {
+	var lastErr error
+	for _, sp := range spaces {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		id, err := e.userID(ctx, sp.Name)
+		if err == nil {
+			return id, nil
+		}
+		lastErr = err
+	}
+	return "", lastErr
+}
+
 // spaceScan is one space's slice of the fan-out.
 type spaceScan struct {
 	space    *chatapi.Space
@@ -382,12 +424,15 @@ func spaceWindow(q Query, since, now, lastRead time.Time) time.Time {
 
 // Message fetches a single message by canonical resource name, converts it to
 // MessageInfo, and resolves the author's display name and email.
-func (e *Engine) Message(ctx context.Context, name, accountIndex string) (SingleMessage, error) {
+func (e *Engine) Message(ctx context.Context, name string) (SingleMessage, error) {
 	m, err := e.api.GetMessage(ctx, name)
 	if err != nil {
 		return SingleMessage{}, err
 	}
-	meID, _ := e.userID(ctx, name)
+	var meID string
+	if spaceName, ok := spaceFromMessageName(name); ok {
+		meID, _ = e.userID(ctx, spaceName)
+	}
 	mi, ok := messageInfo(m, time.Time{}, false, meID)
 	if !ok {
 		return SingleMessage{}, fmt.Errorf("malformed message create time in message %s", name)

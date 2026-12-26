@@ -1,8 +1,9 @@
 package chat
 
 import (
+	"errors"
 	"fmt"
-	"strings"
+	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -22,6 +23,9 @@ func runQuery(cmd *cobra.Command, d *service.Deps, f *queryFlags, adjust func(*Q
 	q.AccountIndex = accountIndex(d)
 	if adjust != nil {
 		adjust(&q)
+	}
+	if q.Thread != "" && q.Space == "" {
+		return errors.New("--space is required when filtering by --thread")
 	}
 	q.skipThreadTitles = !showsThreadTitles(d, f)
 	// Scanning every space for mentions is the most expensive thing this tool
@@ -95,29 +99,17 @@ func threadCmd(d *service.Deps) *cobra.Command {
 	f := &queryFlags{}
 	c := &cobra.Command{
 		Use:   "thread <threadId>",
-		Short: "Read one thread in full (preset for: messages --thread T --limit 0)",
+		Short: "Read one thread in full (preset for: messages --space S --thread T --limit 0)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runQuery(cmd, d, f, func(q *Query) {
-				q.Thread = qualifyThread(args[0], f.space)
-				q.Limit = 0
+				q.Thread = args[0]
 			})
 		},
 	}
 	addQueryFlags(c, f, 0, "")
+	_ = c.MarkFlagRequired("space")
 	return c
-}
-
-// qualifyThread accepts either a full thread resource name or a bare thread ID
-// alongside --space.
-func qualifyThread(ref, space string) string {
-	if strings.HasPrefix(ref, "spaces/") {
-		return ref
-	}
-	if sid, ok := splitSpaceName(space); ok {
-		return "spaces/" + sid + "/threads/" + ref
-	}
-	return ref
 }
 
 func threadsCmd(d *service.Deps) *cobra.Command {
@@ -172,6 +164,7 @@ with its unread count. This lists spaces, never messages.`,
 				return err
 			}
 			reportWarnings(cmd.ErrOrStderr(), list.Warnings)
+			reportSpaceErrors(cmd.ErrOrStderr(), list.Errors)
 			fmt.Fprintf(cmd.ErrOrStderr(), "listed %s\n", plural(len(list.Spaces), "space", "spaces"))
 			return nil
 		},
@@ -211,12 +204,12 @@ Supported ID formats:
 			}
 
 			flags := &queryFlags{refreshNames: refreshNames}
-			e, err := engine(ctx, d, flags)
+			e, chatCl, err := engineWithClient(ctx, d, flags)
 			if err != nil {
 				return err
 			}
 
-			sm, err := e.Message(ctx, name, accountIndex(d))
+			sm, err := e.Message(ctx, name)
 			if err != nil {
 				return gerr.Friendly(err)
 			}
@@ -234,15 +227,6 @@ Supported ID formats:
 					return nil
 				}
 
-				hc, err := d.NewClient(ctx, OAuthScopes...)
-				if err != nil {
-					return err
-				}
-				chatCl, err := NewClient(ctx, hc, testClientOpts...)
-				if err != nil {
-					return err
-				}
-
 				dl := NewDownloader(NewChatMediaStrategy(chatCl))
 				results, err := dl.DownloadAll(ctx, sm.Message.Attachments, outputDir, outFile)
 				if err != nil {
@@ -250,14 +234,18 @@ Supported ID formats:
 				}
 
 				outW := cmd.OutOrStdout()
-				if d.OutputFormat == "json" {
+				if d.OutputExplicit && d.OutputFormat != "text" {
 					outW = cmd.ErrOrStderr()
 				}
 				for _, r := range results {
+					label := r.Attachment.ContentName
+					if label == "" {
+						label = filepath.Base(r.LocalPath)
+					}
 					if r.Err != nil {
-						fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to download %s: %v\n", r.Attachment.ContentName, r.Err)
+						fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to download %s: %v\n", label, gerr.Friendly(r.Err))
 					} else {
-						fmt.Fprintf(outW, "Downloaded %s -> %s\n", r.Attachment.ContentName, r.LocalPath)
+						fmt.Fprintf(outW, "Downloaded %s -> %s\n", label, r.LocalPath)
 					}
 				}
 			}

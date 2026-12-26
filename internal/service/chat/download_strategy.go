@@ -42,5 +42,8 @@ func (s *ChatMediaStrategy) Download(ctx context.Context, att AttachmentInfo, ta
 	if s.client == nil {
 		return errors.New("chat media client not configured")
 	}
+	if att.ResourceName == "" {
+		return errors.New("attachment has no Chat media resourceName")
+	}
 	return s.client.DownloadMedia(ctx, att.ResourceName, targetPath)
 }
