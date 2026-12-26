@@ -17,8 +17,7 @@ func Friendly(err error) error {
 	if ge, ok := errors.AsType[*googleapi.Error](err); ok {
 		switch {
 		case ge.Code == 403 && apiNotEnabled(ge):
-			return fmt.Errorf("the Google Chat API is not enabled for this OAuth client's GCP project: "+
-				"enable it at https://console.cloud.google.com/apis/library/chat.googleapis.com then retry: %w", err)
+			return fmt.Errorf("%s: %w", disabledAPIMessage(ge), err)
 		case (ge.Code == 401 || ge.Code == 403) && insufficientScope(ge):
 			return fmt.Errorf("missing OAuth scopes: run 'gsvc auth login' again to grant the new permissions: %w", err)
 		case ge.Code == 401 || ge.Code == 403:
@@ -53,4 +52,32 @@ func insufficientScope(ge *googleapi.Error) bool {
 func apiNotEnabled(ge *googleapi.Error) bool {
 	return strings.Contains(ge.Message, "has not been used in project") ||
 		strings.Contains(ge.Message, "SERVICE_DISABLED")
+}
+
+// disabledAPIMessage identifies which Google API is disabled from the error
+// text so the remediation link matches the actual service that failed.
+func disabledAPIMessage(ge *googleapi.Error) string {
+	lower := strings.ToLower(ge.Message)
+	apis := []struct {
+		needles []string
+		name    string
+		service string
+	}{
+		{[]string{"people api", "people.googleapis.com"}, "People API", "people.googleapis.com"},
+		{[]string{"google chat api", "chat.googleapis.com"}, "Google Chat API", "chat.googleapis.com"},
+		{[]string{"google drive api", "drive.googleapis.com"}, "Google Drive API", "drive.googleapis.com"},
+		{[]string{"google sheets api", "sheets.googleapis.com"}, "Google Sheets API", "sheets.googleapis.com"},
+		{[]string{"google docs api", "docs.googleapis.com"}, "Google Docs API", "docs.googleapis.com"},
+	}
+	for _, a := range apis {
+		for _, needle := range a.needles {
+			if strings.Contains(lower, needle) {
+				return fmt.Sprintf("the %s is not enabled for this OAuth client's GCP project: "+
+					"enable it at https://console.cloud.google.com/apis/library/%s then retry",
+					a.name, a.service)
+			}
+		}
+	}
+	return "a required Google API is not enabled for this OAuth client's GCP project: " +
+		"enable it in Google Cloud Console (https://console.cloud.google.com/apis/library) then retry"
 }

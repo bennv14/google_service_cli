@@ -71,12 +71,52 @@ func TestFriendly(t *testing.T) {
 			wantErr: "missing OAuth scopes: run 'gsvc auth login' again to grant the new permissions: googleapi: Error 403: Permission denied.\nMore details:\nReason: ACCESS_TOKEN_SCOPE_INSUFFICIENT, Message: \n",
 		},
 		{
-			name: "403 api not enabled",
+			name: "403 chat api not enabled",
 			input: &googleapi.Error{
 				Code:    403,
 				Message: "Google Chat API has not been used in project 12345 before or it is disabled.",
 			},
 			wantErr: "the Google Chat API is not enabled for this OAuth client's GCP project: enable it at https://console.cloud.google.com/apis/library/chat.googleapis.com then retry: googleapi: Error 403: Google Chat API has not been used in project 12345 before or it is disabled.",
+		},
+		{
+			name: "403 people api not enabled",
+			input: &googleapi.Error{
+				Code:    403,
+				Message: "People API has not been used in project 12345 before or it is disabled.",
+			},
+			wantErr: "the People API is not enabled for this OAuth client's GCP project: enable it at https://console.cloud.google.com/apis/library/people.googleapis.com then retry: googleapi: Error 403: People API has not been used in project 12345 before or it is disabled.",
+		},
+		{
+			name: "403 drive api not enabled",
+			input: &googleapi.Error{
+				Code:    403,
+				Message: "Google Drive API has not been used in project 12345 before or it is disabled.",
+			},
+			wantErr: "the Google Drive API is not enabled for this OAuth client's GCP project: enable it at https://console.cloud.google.com/apis/library/drive.googleapis.com then retry: googleapi: Error 403: Google Drive API has not been used in project 12345 before or it is disabled.",
+		},
+		{
+			name: "403 sheets api not enabled",
+			input: &googleapi.Error{
+				Code:    403,
+				Message: "Google Sheets API has not been used in project 12345 before or it is disabled.",
+			},
+			wantErr: "the Google Sheets API is not enabled for this OAuth client's GCP project: enable it at https://console.cloud.google.com/apis/library/sheets.googleapis.com then retry: googleapi: Error 403: Google Sheets API has not been used in project 12345 before or it is disabled.",
+		},
+		{
+			name: "403 docs api not enabled",
+			input: &googleapi.Error{
+				Code:    403,
+				Message: "Google Docs API has not been used in project 12345 before or it is disabled.",
+			},
+			wantErr: "the Google Docs API is not enabled for this OAuth client's GCP project: enable it at https://console.cloud.google.com/apis/library/docs.googleapis.com then retry: googleapi: Error 403: Google Docs API has not been used in project 12345 before or it is disabled.",
+		},
+		{
+			name: "403 unknown api service disabled",
+			input: &googleapi.Error{
+				Code:    403,
+				Message: "SERVICE_DISABLED",
+			},
+			wantErr: "a required Google API is not enabled for this OAuth client's GCP project: enable it in Google Cloud Console (https://console.cloud.google.com/apis/library) then retry: googleapi: Error 403: SERVICE_DISABLED",
 		},
 	}
 
