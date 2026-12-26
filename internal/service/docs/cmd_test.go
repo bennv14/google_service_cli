@@ -232,6 +232,12 @@ func TestFriendlyErrorsMapping(t *testing.T) {
 		case strings.Contains(p, "400-rev"):
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":{"code":400,"message":"Invalid requiredRevisionId: mismatch"}}`))
+		case strings.Contains(p, "403-not-exportable"):
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Export only supports Docs Editors files.","errors":[{"reason":"fileNotExportable","message":"Export only supports Docs Editors files."}]}}`))
+		case strings.Contains(p, "400-conversion-unsupported"):
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":400,"message":"The requested conversion is not supported.","errors":[{"reason":"conversionUnsupported","message":"The requested conversion is not supported."}]}}`))
 		case strings.Contains(p, "400-notdoc"):
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":{"code":400,"message":"This operation is not supported for this document"}}`))
@@ -253,6 +259,8 @@ func TestFriendlyErrorsMapping(t *testing.T) {
 		{[]string{"info", "403-perm"}, "permission denied (ensure your account has access to this document)"},
 		{[]string{"info", "400-rev"}, "document was modified concurrently (revision conflict)"},
 		{[]string{"info", "400-notdoc"}, "file is not a Google Doc"},
+		{[]string{"export", "403-not-exportable"}, "file is not a Google Doc"},
+		{[]string{"export", "400-conversion-unsupported"}, "file is not a Google Doc"},
 	}
 
 	for _, tc := range cases {
@@ -421,7 +429,12 @@ func TestLocalValidationBeforeAuth(t *testing.T) {
 		{"update", "doc-1"},
 		{"edit", "doc-1", "--include-heading"},
 		{"edit", "doc-1", "--index", "0"},
+		{"edit", "doc-1", "--section", "   "},
+		{"read", "doc-1", "--section", "   "},
 		{"section", "read", "doc-1", "Intro", "--index", "0"},
+		{"section", "read", "doc-1", "   "},
+		{"section", "replace", "doc-1", "   ", "body"},
+		{"section", "append", "doc-1", "   ", "body"},
 	}
 
 	for _, args := range invalidInvocations {

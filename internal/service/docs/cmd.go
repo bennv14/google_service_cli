@@ -93,6 +93,15 @@ func friendlyDriveErr(err error) error {
 	return friendlyErrWithAPI(err, "Google Drive API", "https://console.cloud.google.com/apis/library/drive.googleapis.com")
 }
 
+func hasAPIReason(gErr *googleapi.Error, reason string) bool {
+	for _, item := range gErr.Errors {
+		if strings.EqualFold(item.Reason, reason) {
+			return true
+		}
+	}
+	return false
+}
+
 func friendlyErrWithAPI(err error, apiName, enableURL string) error {
 	if err == nil {
 		return nil
@@ -106,6 +115,9 @@ func friendlyErrWithAPI(err error, apiName, enableURL string) error {
 			if strings.Contains(msg, "has not been used in project") || strings.Contains(msg, "service_disabled") {
 				return fmt.Errorf("the %s is not enabled for this OAuth client's GCP project: enable it at %s then retry: %w", apiName, enableURL, err)
 			}
+			if hasAPIReason(gErr, "fileNotExportable") || strings.Contains(msg, "export only supports docs editors files") {
+				return fmt.Errorf("file is not a Google Doc (verify the ID refers to a Google Docs document): %w", err)
+			}
 			fErr := gerr.Friendly(err)
 			if strings.HasPrefix(fErr.Error(), "missing OAuth scopes:") {
 				return fErr
@@ -115,7 +127,9 @@ func friendlyErrWithAPI(err error, apiName, enableURL string) error {
 			if strings.Contains(msg, "requiredrevisionid") || strings.Contains(msg, "revision") {
 				return fmt.Errorf("document was modified concurrently (revision conflict): re-read the document or retry with --force: %w", err)
 			}
-			if strings.Contains(msg, "this operation is not supported for this document") {
+			if strings.Contains(msg, "this operation is not supported for this document") ||
+				hasAPIReason(gErr, "conversionUnsupported") ||
+				strings.Contains(msg, "conversion is not supported") {
 				return fmt.Errorf("file is not a Google Doc (verify the ID refers to a Google Docs document): %w", err)
 			}
 		}

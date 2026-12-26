@@ -148,14 +148,15 @@ func (s inlineStyle) hasAny() bool {
 }
 
 type mdCompiler struct {
-	source     []byte
-	buf        strings.Builder
-	offset     int64
-	hasBlocks  bool
-	textStyles []TextStyleSpan
-	paraStyles []ParagraphStyleSpan
-	lists      []ListSpan
-	tables     []CompiledTable
+	source      []byte
+	buf         strings.Builder
+	offset      int64
+	hasBlocks   bool
+	inTableCell bool
+	textStyles  []TextStyleSpan
+	paraStyles  []ParagraphStyleSpan
+	lists       []ListSpan
+	tables      []CompiledTable
 }
 
 func (c *mdCompiler) writeStr(s string) {
@@ -319,9 +320,9 @@ func (c *mdCompiler) compileTopList(listNode *ast.List, inBlockquote bool) {
 						c.writeStr("\n")
 					}
 					itemStart := c.offset
-					if depth > 0 {
-						c.writeStr(strings.Repeat("\t", depth))
-						runRemovedTabs += int64(depth)
+					if tabs := min(depth, 8); tabs > 0 {
+						c.writeStr(strings.Repeat("\t", tabs))
+						runRemovedTabs += int64(tabs)
 					}
 					var baseStyle inlineStyle
 					if inBlockquote {
@@ -361,7 +362,7 @@ func (c *mdCompiler) compileTable(tbl *extast.Table) {
 			if cellNode.Kind() != extast.KindTableCell {
 				continue
 			}
-			sub := &mdCompiler{source: c.source}
+			sub := &mdCompiler{source: c.source, inTableCell: true}
 			sub.compileInlineChildren(cellNode, inlineStyle{})
 			cells = append(cells, CompiledCell{
 				Text:       sub.buf.String(),
@@ -462,7 +463,11 @@ func (c *mdCompiler) compileInlineChildren(parent ast.Node, style inlineStyle) {
 			raw := extractLines(node.Segments, c.source)
 			lower := strings.ToLower(strings.TrimSpace(raw))
 			if lower == "<br>" || lower == "<br/>" || lower == "<br />" {
-				c.emitStyled("\n", style)
+				if c.inTableCell {
+					c.emitStyled("\n", style)
+				} else {
+					c.emitStyled("\v", style)
+				}
 			} else {
 				c.emitStyled(raw, style)
 			}
@@ -565,12 +570,17 @@ func makeTextStyleRequest(startIdx, endIdx int64, tabID string, span TextStyleSp
 	}
 }
 
+const (
+	paragraphStyleResetFields    = "namedStyleType,indentStart,indentFirstLine,borderLeft,borderBottom"
+	baselineTextStyleResetFields = "bold,italic,strikethrough,underline,weightedFontFamily,backgroundColor,foregroundColor,link"
+)
+
 func makeBaselineTextStyleResetRequest(startIdx, endIdx int64, tabID string) *docsapi.Request {
 	return &docsapi.Request{
 		UpdateTextStyle: &docsapi.UpdateTextStyleRequest{
 			Range:     &docsapi.Range{StartIndex: startIdx, EndIndex: endIdx, TabId: tabID},
 			TextStyle: &docsapi.TextStyle{},
-			Fields:    "bold,italic,strikethrough,weightedFontFamily,backgroundColor,foregroundColor,link",
+			Fields:    baselineTextStyleResetFields,
 		},
 	}
 }
@@ -602,7 +612,7 @@ func makeParagraphStyleRequest(startIdx, endIdx int64, tabID string, span Paragr
 		UpdateParagraphStyle: &docsapi.UpdateParagraphStyleRequest{
 			Range:          &docsapi.Range{StartIndex: startIdx, EndIndex: endIdx, TabId: tabID},
 			ParagraphStyle: ps,
-			Fields:         "namedStyleType,indentStart,borderLeft,borderBottom",
+			Fields:         paragraphStyleResetFields,
 		},
 	}
 }

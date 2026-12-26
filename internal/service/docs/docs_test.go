@@ -887,3 +887,363 @@ func TestCreatePartialFailureIncludesDocumentIDAndURL(t *testing.T) {
 		t.Fatalf("expected error to include created doc ID and URL, got: %v", err)
 	}
 }
+
+func TestSectionReadAndGuardIncludeTrailingOneUnitParagraph(t *testing.T) {
+	hrDoc := map[string]any{
+		"documentId": "doc-hr",
+		"title":      "Trailing HR",
+		"revisionId": "rev-1",
+		"tabs": []map[string]any{
+			{
+				"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+				"documentTab": map[string]any{
+					"body": map[string]any{
+						"content": []map[string]any{
+							{
+								"startIndex": 1, "endIndex": 7,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1"},
+									"elements":       []map[string]any{{"startIndex": 1, "endIndex": 7, "textRun": map[string]any{"content": "Intro\n"}}},
+								},
+							},
+							{
+								"startIndex": 7, "endIndex": 8,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{
+										"namedStyleType": "NORMAL_TEXT",
+										"borderBottom":   map[string]any{"width": map[string]any{"magnitude": 1, "unit": "PT"}},
+									},
+									"elements": []map[string]any{{"startIndex": 7, "endIndex": 8, "textRun": map[string]any{"content": "\n"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	posDoc := map[string]any{
+		"documentId": "doc-pos",
+		"title":      "Trailing Positioned",
+		"revisionId": "rev-1",
+		"tabs": []map[string]any{
+			{
+				"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+				"documentTab": map[string]any{
+					"body": map[string]any{
+						"content": []map[string]any{
+							{
+								"startIndex": 1, "endIndex": 7,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1"},
+									"elements":       []map[string]any{{"startIndex": 1, "endIndex": 7, "textRun": map[string]any{"content": "Intro\n"}}},
+								},
+							},
+							{
+								"startIndex": 7, "endIndex": 8,
+								"paragraph": map[string]any{
+									"paragraphStyle":      map[string]any{"namedStyleType": "NORMAL_TEXT"},
+									"positionedObjectIds": []string{"kix.float1"},
+									"elements":            []map[string]any{{"startIndex": 7, "endIndex": 8, "textRun": map[string]any{"content": "\n"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/documents/doc-hr":
+			_ = json.NewEncoder(w).Encode(hrDoc)
+		case "/v1/documents/doc-pos":
+			_ = json.NewEncoder(w).Encode(posDoc)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := testClient(t, srv)
+	ctx := context.Background()
+
+	// Section read must render trailing HR at [bodyLimit, bodyEnd).
+	content, err := cl.Read(ctx, "doc-hr", "", "", "markdown", "Intro", 0, false)
+	if err != nil {
+		t.Fatalf("Read section with trailing HR: %v", err)
+	}
+	if content.Markdown != "---" {
+		t.Fatalf("section Markdown = %q, want %q", content.Markdown, "---")
+	}
+
+	// Section replace must block on trailing PositionedObjectIds at [bodyLimit, bodyEnd) without --force.
+	_, err = cl.ReplaceSection(ctx, "doc-pos", "", "", "Intro", 0, false, "Safe replacement", false, "", false)
+	if _, ok := errors.AsType[*NonMarkdownGuardError](err); !ok {
+		t.Fatalf("expected NonMarkdownGuardError for trailing positioned object, got %v", err)
+	}
+}
+
+func TestReplaceFinalSectionEmptyResetsStylesAndClearsHR(t *testing.T) {
+	subHeadingDoc := map[string]any{
+		"documentId": "doc-sub",
+		"title":      "Sub",
+		"revisionId": "rev-1",
+		"tabs": []map[string]any{
+			{
+				"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+				"documentTab": map[string]any{
+					"body": map[string]any{
+						"content": []map[string]any{
+							{
+								"startIndex": 1, "endIndex": 7,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1"},
+									"elements":       []map[string]any{{"startIndex": 1, "endIndex": 7, "textRun": map[string]any{"content": "Intro\n"}}},
+								},
+							},
+							{
+								"startIndex": 7, "endIndex": 12,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "HEADING_2"},
+									"elements":       []map[string]any{{"startIndex": 7, "endIndex": 12, "textRun": map[string]any{"content": "SubH\n"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	hrOnlyDoc := map[string]any{
+		"documentId": "doc-hronly",
+		"title":      "HROnly",
+		"revisionId": "rev-1",
+		"tabs": []map[string]any{
+			{
+				"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+				"documentTab": map[string]any{
+					"body": map[string]any{
+						"content": []map[string]any{
+							{
+								"startIndex": 1, "endIndex": 7,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1"},
+									"elements":       []map[string]any{{"startIndex": 1, "endIndex": 7, "textRun": map[string]any{"content": "Intro\n"}}},
+								},
+							},
+							{
+								"startIndex": 7, "endIndex": 8,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{
+										"namedStyleType": "NORMAL_TEXT",
+										"borderBottom":   map[string]any{"width": map[string]any{"magnitude": 1, "unit": "PT"}},
+									},
+									"elements": []map[string]any{{"startIndex": 7, "endIndex": 8, "textRun": map[string]any{"content": "\n"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	loneHeadingDoc := map[string]any{
+		"documentId": "doc-lone",
+		"title":      "Lone",
+		"revisionId": "rev-1",
+		"tabs": []map[string]any{
+			{
+				"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+				"documentTab": map[string]any{
+					"body": map[string]any{
+						"content": []map[string]any{
+							{
+								"startIndex": 1, "endIndex": 7,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1"},
+									"elements":       []map[string]any{{"startIndex": 1, "endIndex": 7, "textRun": map[string]any{"content": "Intro\n"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	var batchReqs []map[string]any
+	batchCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/documents/doc-sub":
+			_ = json.NewEncoder(w).Encode(subHeadingDoc)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/documents/doc-hronly":
+			_ = json.NewEncoder(w).Encode(hrOnlyDoc)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/documents/doc-lone":
+			_ = json.NewEncoder(w).Encode(loneHeadingDoc)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, ":batchUpdate"):
+			batchCalls++
+			var body struct {
+				Requests []map[string]any `json:"requests"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			batchReqs = body.Requests
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"documentId":   "doc",
+				"writeControl": map[string]any{"requiredRevisionId": "rev-2"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := testClient(t, srv)
+	ctx := context.Background()
+
+	assertStyleReset := func(label string, wantStart int64) {
+		t.Helper()
+		var sawParaReset, sawTextReset bool
+		for _, req := range batchReqs {
+			if ups, ok := req["updateParagraphStyle"].(map[string]any); ok {
+				rng := ups["range"].(map[string]any)
+				ps := ups["paragraphStyle"].(map[string]any)
+				fields := ups["fields"].(string)
+				if int64(rng["startIndex"].(float64)) == wantStart &&
+					int64(rng["endIndex"].(float64)) == wantStart+1 &&
+					ps["namedStyleType"] == "NORMAL_TEXT" &&
+					strings.Contains(fields, "indentFirstLine") &&
+					strings.Contains(fields, "borderBottom") {
+					sawParaReset = true
+				}
+			}
+			if uts, ok := req["updateTextStyle"].(map[string]any); ok {
+				rng := uts["range"].(map[string]any)
+				fields := uts["fields"].(string)
+				if int64(rng["startIndex"].(float64)) == wantStart &&
+					int64(rng["endIndex"].(float64)) == wantStart+1 &&
+					strings.Contains(fields, "underline") {
+					sawTextReset = true
+				}
+			}
+		}
+		if !sawParaReset || !sawTextReset {
+			t.Fatalf("%s: expected NORMAL_TEXT + baseline text style reset at [%d,%d), reqs=%+v", label, wantStart, wantStart+1, batchReqs)
+		}
+	}
+
+	// (a) Emptying final section containing ## SubH must reset [7, 8) to NORMAL_TEXT.
+	if _, err := cl.ReplaceSection(ctx, "doc-sub", "", "", "Intro", 0, false, "", false, "", false); err != nil {
+		t.Fatalf("ReplaceSection doc-sub: %v", err)
+	}
+	assertStyleReset("doc-sub", 7)
+
+	// (b) Emptying final section whose only body is trailing HR [7, 8) must reset [7, 8) to clear borderBottom.
+	batchReqs = nil
+	if _, err := cl.ReplaceSection(ctx, "doc-hronly", "", "", "Intro", 0, false, "   \n", false, "", false); err != nil {
+		t.Fatalf("ReplaceSection doc-hronly: %v", err)
+	}
+	assertStyleReset("doc-hronly", 7)
+
+	// (c) Emptying body of a lone final heading (no body paragraphs) must be a no-op (not reset heading style).
+	batchCalls = 0
+	batchReqs = nil
+	if _, err := cl.ReplaceSection(ctx, "doc-lone", "", "", "Intro", 0, false, "", false, "", false); err != nil {
+		t.Fatalf("ReplaceSection doc-lone: %v", err)
+	}
+	if batchCalls != 0 {
+		t.Fatalf("expected 0 batchUpdate calls when emptying body of lone final heading, got %d (%+v)", batchCalls, batchReqs)
+	}
+}
+
+func TestAppendAndClearTrailingHRAndIndentFirstLine(t *testing.T) {
+	hrDoc := map[string]any{
+		"documentId": "doc-hr2",
+		"title":      "Trailing HR",
+		"revisionId": "rev-1",
+		"tabs": []map[string]any{
+			{
+				"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+				"documentTab": map[string]any{
+					"body": map[string]any{
+						"content": []map[string]any{
+							{
+								"startIndex": 1, "endIndex": 7,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1"},
+									"elements":       []map[string]any{{"startIndex": 1, "endIndex": 7, "textRun": map[string]any{"content": "Intro\n"}}},
+								},
+							},
+							{
+								"startIndex": 7, "endIndex": 8,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{
+										"namedStyleType": "NORMAL_TEXT",
+										"borderBottom":   map[string]any{"width": map[string]any{"magnitude": 1, "unit": "PT"}},
+									},
+									"elements": []map[string]any{{"startIndex": 7, "endIndex": 8, "textRun": map[string]any{"content": "\n"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	var lastReqs []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/documents/doc-hr2":
+			_ = json.NewEncoder(w).Encode(hrDoc)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, ":batchUpdate"):
+			var body struct {
+				Requests []map[string]any `json:"requests"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			lastReqs = body.Requests
+			_ = json.NewEncoder(w).Encode(map[string]any{"documentId": "doc-hr2", "writeControl": map[string]any{"requiredRevisionId": "rev-2"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := testClient(t, srv)
+	ctx := context.Background()
+
+	// Append after trailing HR must insert leading "\n" so HR is preserved.
+	if _, err := cl.Append(ctx, "doc-hr2", "", "", "After HR", false); err != nil {
+		t.Fatalf("Append after HR: %v", err)
+	}
+	ins := lastReqs[0]["insertText"].(map[string]any)
+	if ins["text"] != "\nAfter HR" {
+		t.Fatalf("Append after HR insertText = %q, want %q", ins["text"], "\nAfter HR")
+	}
+
+	// Clear must include indentFirstLine in UpdateParagraphStyle fields and underline in UpdateTextStyle fields.
+	if _, err := cl.Clear(ctx, "doc-hr2", "", "", ""); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	var sawIndentFirstLine, sawUnderline bool
+	for _, req := range lastReqs {
+		if ups, ok := req["updateParagraphStyle"].(map[string]any); ok {
+			if strings.Contains(ups["fields"].(string), "indentFirstLine") {
+				sawIndentFirstLine = true
+			}
+		}
+		if uts, ok := req["updateTextStyle"].(map[string]any); ok {
+			if strings.Contains(uts["fields"].(string), "underline") {
+				sawUnderline = true
+			}
+		}
+	}
+	if !sawIndentFirstLine || !sawUnderline {
+		t.Fatalf("Clear missing indentFirstLine (%v) or underline (%v): %+v", sawIndentFirstLine, sawUnderline, lastReqs)
+	}
+}

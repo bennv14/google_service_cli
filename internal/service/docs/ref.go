@@ -131,7 +131,8 @@ func bodyEndIndex(body *docsapi.Body) int64 {
 }
 
 // needsLeadingNewline reports whether the final paragraph before the immutable
-// trailing newline contains text or non-newline elements.
+// trailing newline contains text, non-newline elements, or a visible bottom
+// border (horizontal rule).
 func needsLeadingNewline(body *docsapi.Body) bool {
 	if body == nil || len(body.Content) == 0 {
 		return false
@@ -140,7 +141,7 @@ func needsLeadingNewline(body *docsapi.Body) bool {
 	if last.Paragraph == nil {
 		return false
 	}
-	return last.EndIndex-last.StartIndex > 1
+	return last.EndIndex-last.StartIndex > 1 || hasVisibleBorderBottom(last.Paragraph.ParagraphStyle)
 }
 
 // FlattenTabs recursively flattens doc.Tabs in pre-order traversal.

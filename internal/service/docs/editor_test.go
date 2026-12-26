@@ -562,3 +562,144 @@ func TestRunEditDefaultRunnerRoutesStdoutToStderr(t *testing.T) {
 		t.Fatalf("expected editor stdout on opts.Stderr, got %q", stderr.String())
 	}
 }
+
+func TestSplitCommandLinePreservesWindowsPathsInDoubleQuotes(t *testing.T) {
+	got, err := splitCommandLine(`"C:\Program Files\Vim\vim.exe" --wait "my \"arg\"" "dir\\"`)
+	if err != nil {
+		t.Fatalf("splitCommandLine error: %v", err)
+	}
+	want := []string{`C:\Program Files\Vim\vim.exe`, `--wait`, `my "arg"`, `dir\`}
+	if len(got) != len(want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("arg[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestRunEditSectionIncludesTrailingHRAndGuardsTrailingPositionedObject(t *testing.T) {
+	hrDoc := map[string]any{
+		"documentId": "doc-edit-hr",
+		"title":      "Edit HR",
+		"revisionId": "rev-1",
+		"tabs": []map[string]any{
+			{
+				"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+				"documentTab": map[string]any{
+					"body": map[string]any{
+						"content": []map[string]any{
+							{
+								"startIndex": 1, "endIndex": 7,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1"},
+									"elements":       []map[string]any{{"startIndex": 1, "endIndex": 7, "textRun": map[string]any{"content": "Intro\n"}}},
+								},
+							},
+							{
+								"startIndex": 7, "endIndex": 8,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{
+										"namedStyleType": "NORMAL_TEXT",
+										"borderBottom":   map[string]any{"width": map[string]any{"magnitude": 1, "unit": "PT"}},
+									},
+									"elements": []map[string]any{{"startIndex": 7, "endIndex": 8, "textRun": map[string]any{"content": "\n"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	posDoc := map[string]any{
+		"documentId": "doc-edit-pos",
+		"title":      "Edit Pos",
+		"revisionId": "rev-1",
+		"tabs": []map[string]any{
+			{
+				"tabProperties": map[string]any{"tabId": "t.0", "title": "Main"},
+				"documentTab": map[string]any{
+					"body": map[string]any{
+						"content": []map[string]any{
+							{
+								"startIndex": 1, "endIndex": 7,
+								"paragraph": map[string]any{
+									"paragraphStyle": map[string]any{"namedStyleType": "HEADING_1"},
+									"elements":       []map[string]any{{"startIndex": 1, "endIndex": 7, "textRun": map[string]any{"content": "Intro\n"}}},
+								},
+							},
+							{
+								"startIndex": 7, "endIndex": 8,
+								"paragraph": map[string]any{
+									"paragraphStyle":      map[string]any{"namedStyleType": "NORMAL_TEXT"},
+									"positionedObjectIds": []string{"kix.float1"},
+									"elements":            []map[string]any{{"startIndex": 7, "endIndex": 8, "textRun": map[string]any{"content": "\n"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/documents/doc-edit-hr":
+			_ = json.NewEncoder(w).Encode(hrDoc)
+		case "/v1/documents/doc-edit-pos":
+			_ = json.NewEncoder(w).Encode(posDoc)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := testClient(t, srv)
+
+	// RunEdit --section must populate temp file with trailing HR "---\n".
+	var captured string
+	runner := &fakeEditorRunner{
+		fn: func(_ []string, path string) error {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			captured = string(b)
+			return nil
+		},
+	}
+	var stderr bytes.Buffer
+	res, err := RunEdit(context.Background(), cl, EditOpts{
+		DocID:        "doc-edit-hr",
+		SectionQuery: "Intro",
+		Runner:       runner,
+		Getenv:       func(string) string { return "vi" },
+		Stderr:       &stderr,
+	})
+	if err != nil || res.Action != "unchanged" {
+		t.Fatalf("RunEdit trailing HR = (%+v, %v)", res, err)
+	}
+	if captured != "---\n" {
+		t.Fatalf("editor initial content = %q, want %q", captured, "---\n")
+	}
+
+	// RunEdit --section must block on trailing PositionedObjectIds without --force.
+	blockedRunner := &fakeEditorRunner{}
+	_, err = RunEdit(context.Background(), cl, EditOpts{
+		DocID:        "doc-edit-pos",
+		SectionQuery: "Intro",
+		Runner:       blockedRunner,
+		Getenv:       func(string) string { return "vi" },
+		Stderr:       &stderr,
+	})
+	if _, ok := errors.AsType[*NonMarkdownGuardError](err); !ok {
+		t.Fatalf("expected NonMarkdownGuardError, got %v", err)
+	}
+	if blockedRunner.called {
+		t.Fatal("editor runner must not be invoked when NonMarkdownGuardError blocks edit")
+	}
+}

@@ -285,7 +285,7 @@ func clearTabRequests(tab *ResolvedTab) []*docsapi.Request {
 		UpdateParagraphStyle: &docsapi.UpdateParagraphStyleRequest{
 			Range:          &docsapi.Range{StartIndex: 1, EndIndex: 2, TabId: tab.TabID},
 			ParagraphStyle: &docsapi.ParagraphStyle{NamedStyleType: "NORMAL_TEXT"},
-			Fields:         "namedStyleType,indentStart,borderLeft,borderBottom",
+			Fields:         paragraphStyleResetFields,
 		},
 	})
 	reqs = append(reqs, makeBaselineTextStyleResetRequest(1, 2, tab.TabID))
@@ -425,6 +425,9 @@ func (c *Client) Read(ctx context.Context, docID, tabFlag, urlTabID, format, sec
 	if fmtNorm != "markdown" && fmtNorm != "text" {
 		return nil, fmt.Errorf("invalid --format %q: use markdown or text", format)
 	}
+	if sectionQuery != "" && strings.TrimSpace(sectionQuery) == "" {
+		return nil, errors.New("section heading cannot be empty")
+	}
 	if sectionQuery == "" && includeHeading {
 		return nil, errors.New("--include-heading requires --section")
 	}
@@ -451,7 +454,7 @@ func (c *Client) Read(ctx context.Context, docID, tabFlag, urlTabID, format, sec
 		if err != nil {
 			return nil, err
 		}
-		r := sectionRange(sec, includeHeading)
+		r := sectionReadRange(headings, sec, tab.BodyEndIndex(), includeHeading)
 		bounds = &r
 		matchedSec = &sec
 	}
@@ -709,6 +712,9 @@ func (c *Client) ListSections(ctx context.Context, docID, tabFlag, urlTabID stri
 
 // ReplaceSection replaces the body (or heading + body) of a single section without disturbing other content.
 func (c *Client) ReplaceSection(ctx context.Context, docID, tabFlag, urlTabID, headingQuery string, headingIndex int, includeHeading bool, content string, plain bool, revisionFlag string, force bool) (*WriteResult, error) {
+	if strings.TrimSpace(headingQuery) == "" {
+		return nil, errors.New("section heading cannot be empty")
+	}
 	if revisionFlag != "" && force {
 		return nil, errors.New("cannot combine --revision and --force")
 	}
@@ -720,14 +726,15 @@ func (c *Client) ReplaceSection(ctx context.Context, docID, tabFlag, urlTabID, h
 	if err != nil {
 		return nil, err
 	}
-	sec, err := ResolveSection(ExtractSections(tab.Body), headingQuery, headingIndex)
+	headings := ExtractSections(tab.Body)
+	sec, err := ResolveSection(headings, headingQuery, headingIndex)
 	if err != nil {
 		return nil, err
 	}
 
-	bounds := sectionRange(sec, includeHeading)
+	readBounds := sectionReadRange(headings, sec, tab.BodyEndIndex(), includeHeading)
 	if !force {
-		if report := RenderRange(tab, &bounds).NonMarkdown; report.Total > 0 {
+		if report := RenderRange(tab, &readBounds).NonMarkdown; report.Total > 0 {
 			return nil, &NonMarkdownGuardError{Report: report, IsSection: true}
 		}
 	}
@@ -740,12 +747,15 @@ func (c *Client) ReplaceSection(ctx context.Context, docID, tabFlag, urlTabID, h
 			requiredRev = doc.RevisionId
 		}
 	}
-	return c.applySectionReplace(ctx, docID, tab, sec, includeHeading, content, plain, requiredRev, force)
+	return c.applySectionReplace(ctx, docID, tab, sec, sectionReachesTabEnd(headings, sec), includeHeading, content, plain, requiredRev, force)
 }
 
-func (c *Client) applySectionReplace(ctx context.Context, docID string, tab *ResolvedTab, sec SectionInfo, includeHeading bool, content string, plain bool, requiredRevision string, force bool) (*WriteResult, error) {
+func (c *Client) applySectionReplace(ctx context.Context, docID string, tab *ResolvedTab, sec SectionInfo, reachesEnd bool, includeHeading bool, content string, plain bool, requiredRevision string, force bool) (*WriteResult, error) {
 	bodyLimit := max(int64(1), tab.BodyEndIndex()-1)
 	bounds := sectionRange(sec, includeHeading)
+
+	compiled := compileInput(content, plain)
+	hasContent := compiled.Text != "" || len(compiled.ParagraphStyles) > 0 || len(compiled.Tables) > 0
 
 	var prefix []*docsapi.Request
 	if bounds.Start < bounds.End {
@@ -755,7 +765,25 @@ func (c *Client) applySectionReplace(ctx context.Context, docID string, tab *Res
 			},
 		})
 	}
-	if bounds.Start < bounds.End && bounds.End == bodyLimit && (hasBulletAtIndex(tab.Body, bounds.Start) || hasBulletAtIndex(tab.Body, bodyLimit)) {
+	if !hasContent {
+		if reachesEnd && (includeHeading || sec.HeadingEndIndex <= sec.BodyStartIndex) {
+			if hasBulletAtIndex(tab.Body, bounds.Start) || hasBulletAtIndex(tab.Body, bodyLimit) {
+				prefix = append(prefix, &docsapi.Request{
+					DeleteParagraphBullets: &docsapi.DeleteParagraphBulletsRequest{
+						Range: &docsapi.Range{StartIndex: bounds.Start, EndIndex: bounds.Start + 1, TabId: tab.TabID},
+					},
+				})
+			}
+			prefix = append(prefix, &docsapi.Request{
+				UpdateParagraphStyle: &docsapi.UpdateParagraphStyleRequest{
+					Range:          &docsapi.Range{StartIndex: bounds.Start, EndIndex: bounds.Start + 1, TabId: tab.TabID},
+					ParagraphStyle: &docsapi.ParagraphStyle{NamedStyleType: "NORMAL_TEXT"},
+					Fields:         paragraphStyleResetFields,
+				},
+			})
+			prefix = append(prefix, makeBaselineTextStyleResetRequest(bounds.Start, bounds.Start+1, tab.TabID))
+		}
+	} else if bounds.Start < bounds.End && reachesEnd && (hasBulletAtIndex(tab.Body, bounds.Start) || hasBulletAtIndex(tab.Body, bodyLimit)) {
 		prefix = append(prefix, &docsapi.Request{
 			DeleteParagraphBullets: &docsapi.DeleteParagraphBulletsRequest{
 				Range: &docsapi.Range{StartIndex: bounds.Start, EndIndex: bounds.Start + 1, TabId: tab.TabID},
@@ -763,15 +791,12 @@ func (c *Client) applySectionReplace(ctx context.Context, docID string, tab *Res
 		})
 	}
 
-	compiled := compileInput(content, plain)
-	hasContent := compiled.Text != "" || len(compiled.ParagraphStyles) > 0 || len(compiled.Tables) > 0
-
 	// When replacing the body of a heading that is literally the final paragraph
 	// (no following newline paragraph), HeadingEndIndex > BodyStartIndex; prepend "\n"
 	// so replacement starts on a new paragraph below the heading.
 	leadingNL := !includeHeading && sec.HeadingEndIndex > sec.BodyStartIndex && hasContent
-	trailingNL := bounds.End < bodyLimit && hasContent
-	clearBullets := (bounds.End < bodyLimit && hasBulletAtIndex(tab.Body, bounds.End)) ||
+	trailingNL := !reachesEnd && hasContent
+	clearBullets := (!reachesEnd && hasBulletAtIndex(tab.Body, bounds.End)) ||
 		(leadingNL && hasBulletAtIndex(tab.Body, bounds.Start)) ||
 		(bounds.Start == bounds.End && !leadingNL && hasBulletAtIndex(tab.Body, bounds.Start))
 
@@ -801,6 +826,9 @@ func (c *Client) applySectionReplace(ctx context.Context, docID string, tab *Res
 
 // AppendSection appends Markdown or plain text to the end of a single section.
 func (c *Client) AppendSection(ctx context.Context, docID, tabFlag, urlTabID, headingQuery string, headingIndex int, content string, plain bool) (*WriteResult, error) {
+	if strings.TrimSpace(headingQuery) == "" {
+		return nil, errors.New("section heading cannot be empty")
+	}
 	doc, err := c.GetDocument(ctx, docID)
 	if err != nil {
 		return nil, err
@@ -809,18 +837,18 @@ func (c *Client) AppendSection(ctx context.Context, docID, tabFlag, urlTabID, he
 	if err != nil {
 		return nil, err
 	}
-	sec, err := ResolveSection(ExtractSections(tab.Body), headingQuery, headingIndex)
+	headings := ExtractSections(tab.Body)
+	sec, err := ResolveSection(headings, headingQuery, headingIndex)
 	if err != nil {
 		return nil, err
 	}
 
-	bodyLimit := max(int64(1), tab.BodyEndIndex()-1)
 	compiled := compileInput(content, plain)
 	opts := BuildOpts{
 		TabID:        tab.TabID,
 		ClearBullets: hasBulletAtIndex(tab.Body, sec.EndIndex),
 	}
-	if sec.EndIndex < bodyLimit {
+	if !sectionReachesTabEnd(headings, sec) {
 		opts.TrailingNewline = true
 	} else {
 		opts.LeadingNewline = needsLeadingNewline(tab.Body)

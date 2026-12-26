@@ -71,6 +71,9 @@ func sectionReadCmd(d *service.Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if strings.TrimSpace(args[1]) == "" {
+				return errors.New("section heading cannot be empty")
+			}
 			fmtNorm := strings.ToLower(strings.TrimSpace(format))
 			if fmtNorm != "markdown" && fmtNorm != "text" {
 				return fmt.Errorf("invalid --format %q: use markdown or text", format)
@@ -115,6 +118,9 @@ func sectionReplaceCmd(d *service.Deps) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if strings.TrimSpace(args[1]) == "" {
+				return errors.New("section heading cannot be empty")
+			}
 			if sectionIndex < 0 || (cmd.Flags().Changed("index") && sectionIndex < 1) {
 				return errors.New("--index must be >= 1")
 			}
@@ -158,6 +164,9 @@ func sectionAppendCmd(d *service.Deps) *cobra.Command {
 			ref, err := ParseDocRef(args[0])
 			if err != nil {
 				return err
+			}
+			if strings.TrimSpace(args[1]) == "" {
+				return errors.New("section heading cannot be empty")
 			}
 			if sectionIndex < 0 || (cmd.Flags().Changed("index") && sectionIndex < 1) {
 				return errors.New("--index must be >= 1")

@@ -226,4 +226,23 @@ func TestFlattenTabsLegacySingleBodyFallback(t *testing.T) {
 	if needsLeadingNewline(emptyBody) {
 		t.Fatal("expected needsLeadingNewline=false for empty trailing paragraph")
 	}
+
+	hrBody := &docsapi.Body{
+		Content: []*docsapi.StructuralElement{
+			{StartIndex: 1, EndIndex: 7, Paragraph: &docsapi.Paragraph{Elements: []*docsapi.ParagraphElement{{TextRun: &docsapi.TextRun{Content: "Intro\n"}}}}},
+			{
+				StartIndex: 7, EndIndex: 8,
+				Paragraph: &docsapi.Paragraph{
+					ParagraphStyle: &docsapi.ParagraphStyle{
+						NamedStyleType: "NORMAL_TEXT",
+						BorderBottom:   &docsapi.ParagraphBorder{Width: &docsapi.Dimension{Magnitude: 1, Unit: "PT"}},
+					},
+					Elements: []*docsapi.ParagraphElement{{TextRun: &docsapi.TextRun{Content: "\n"}}},
+				},
+			},
+		},
+	}
+	if !needsLeadingNewline(hrBody) {
+		t.Fatal("expected needsLeadingNewline=true when final paragraph is a horizontal rule")
+	}
 }

@@ -59,13 +59,17 @@ func readCmd(d *service.Deps) *cobra.Command {
 			if fmtNorm != "markdown" && fmtNorm != "text" {
 				return fmt.Errorf("invalid --format %q: use markdown or text", format)
 			}
-			if sectionQuery == "" && includeHeading {
+			if cmd.Flags().Changed("section") && strings.TrimSpace(sectionQuery) == "" {
+				return errors.New("section heading cannot be empty")
+			}
+			trimmedSection := strings.TrimSpace(sectionQuery)
+			if trimmedSection == "" && includeHeading {
 				return errors.New("--include-heading requires --section")
 			}
 			if sectionIndex < 0 || (cmd.Flags().Changed("index") && sectionIndex < 1) {
 				return errors.New("--index must be >= 1")
 			}
-			if sectionQuery == "" && (sectionIndex > 0 || cmd.Flags().Changed("index")) {
+			if trimmedSection == "" && (sectionIndex > 0 || cmd.Flags().Changed("index")) {
 				return errors.New("--index requires --section")
 			}
 

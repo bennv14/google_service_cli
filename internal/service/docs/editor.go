@@ -71,6 +71,9 @@ func splitCommandLine(s string) ([]string, error) {
 	)
 	for _, r := range s {
 		if escaped {
+			if quote == '"' && r != '"' && r != '\\' && r != '$' && r != '`' {
+				cur.WriteByte('\\')
+			}
 			cur.WriteRune(r)
 			inToken = true
 			escaped = false
@@ -236,6 +239,9 @@ func defaultEditorRunner(stderr io.Writer) EditorRunner {
 
 // RunEdit executes the full pull -> edit -> diff/push -> cleanup/recover lifecycle.
 func RunEdit(ctx context.Context, cl *Client, opts EditOpts) (*WriteResult, error) {
+	if opts.SectionQuery != "" && strings.TrimSpace(opts.SectionQuery) == "" {
+		return nil, errors.New("section heading cannot be empty")
+	}
 	if opts.SectionQuery == "" && opts.IncludeHeading {
 		return nil, errors.New("--include-heading requires --section")
 	}
@@ -263,15 +269,18 @@ func RunEdit(ctx context.Context, cl *Client, opts EditOpts) (*WriteResult, erro
 	var (
 		rendered    RenderResult
 		sec         SectionInfo
+		reachesEnd  bool
 		sectionPath string
 	)
 	if opts.SectionQuery != "" {
-		sec, err = ResolveSection(ExtractSections(tab.Body), opts.SectionQuery, opts.SectionIndex)
+		headings := ExtractSections(tab.Body)
+		sec, err = ResolveSection(headings, opts.SectionQuery, opts.SectionIndex)
 		if err != nil {
 			return nil, err
 		}
+		reachesEnd = sectionReachesTabEnd(headings, sec)
 		sectionPath = sec.Path
-		bounds := sectionRange(sec, opts.IncludeHeading)
+		bounds := sectionReadRange(headings, sec, tab.BodyEndIndex(), opts.IncludeHeading)
 		rendered = RenderRange(tab, &bounds)
 	} else {
 		rendered = RenderTab(tab)
@@ -356,7 +365,7 @@ func RunEdit(ctx context.Context, cl *Client, opts EditOpts) (*WriteResult, erro
 		if opts.Force {
 			res, err = cl.ReplaceSection(ctx, opts.DocID, opts.TabFlag, opts.URLTabID, opts.SectionQuery, opts.SectionIndex, opts.IncludeHeading, string(editedBytes), false, "", true)
 		} else {
-			res, err = cl.applySectionReplace(ctx, opts.DocID, tab, sec, opts.IncludeHeading, string(editedBytes), false, revisionID, false)
+			res, err = cl.applySectionReplace(ctx, opts.DocID, tab, sec, reachesEnd, opts.IncludeHeading, string(editedBytes), false, revisionID, false)
 		}
 	} else {
 		if opts.Force {

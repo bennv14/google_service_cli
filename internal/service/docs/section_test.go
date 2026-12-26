@@ -154,3 +154,60 @@ func TestResolveSectionHeadingContainingAngleBracket(t *testing.T) {
 		t.Fatalf("ResolveSection(%q) = (%+v, %v), want Index 2", "A > B", got, err)
 	}
 }
+
+func TestSectionReadRangeTrailingElementsAndEmptyHeading(t *testing.T) {
+	hrElem := &docsapi.StructuralElement{
+		StartIndex: 7,
+		EndIndex:   8,
+		Paragraph: &docsapi.Paragraph{
+			ParagraphStyle: &docsapi.ParagraphStyle{
+				NamedStyleType: "NORMAL_TEXT",
+				BorderBottom:   &docsapi.ParagraphBorder{Width: &docsapi.Dimension{Magnitude: 1, Unit: "PT"}},
+			},
+			Elements: []*docsapi.ParagraphElement{{StartIndex: 7, EndIndex: 8, TextRun: &docsapi.TextRun{Content: "\n"}}},
+		},
+	}
+	bodyWithHR := &docsapi.Body{
+		Content: []*docsapi.StructuralElement{
+			makeHeadingElem(1, 7, "HEADING_1", "h.1", "Intro\n"),
+			hrElem,
+		},
+	}
+	secsHR := ExtractSections(bodyWithHR)
+	bodyEndHR := bodyEndIndex(bodyWithHR)
+	if got := sectionReadRange(secsHR, secsHR[0], bodyEndHR, false); got.Start != 7 || got.End != 8 {
+		t.Fatalf("trailing HR read range = %+v, want {7 8}", got)
+	}
+	if got := sectionReadRange(secsHR, secsHR[0], bodyEndHR, true); got.Start != 1 || got.End != 8 {
+		t.Fatalf("trailing HR includeHeading read range = %+v, want {1 8}", got)
+	}
+
+	// Heading that is literally the final paragraph: body read range must be empty (not leak heading).
+	bodyOnlyHeading := &docsapi.Body{
+		Content: []*docsapi.StructuralElement{
+			makeHeadingElem(1, 7, "HEADING_1", "h.1", "Intro\n"),
+		},
+	}
+	secsOnly := ExtractSections(bodyOnlyHeading)
+	if got := sectionReadRange(secsOnly, secsOnly[0], bodyEndIndex(bodyOnlyHeading), false); got.Start != 7 || got.End != 7 {
+		t.Fatalf("lone heading body read range = %+v, want {7 7}", got)
+	}
+
+	// Empty heading at [bodyLimit, bodyEnd) must NOT leak into the preceding section.
+	bodyWithEmptyFinalHeading := &docsapi.Body{
+		Content: []*docsapi.StructuralElement{
+			makeHeadingElem(1, 7, "HEADING_1", "h.1", "Intro\n"),
+			makeHeadingElem(7, 8, "HEADING_1", "h.2", "\n"),
+		},
+	}
+	secsEmpty := ExtractSections(bodyWithEmptyFinalHeading)
+	if sectionReachesTabEnd(secsEmpty, secsEmpty[0]) {
+		t.Fatalf("sec[0] must not reach tab end when followed by an empty heading at bodyLimit")
+	}
+	if got := sectionReadRange(secsEmpty, secsEmpty[0], bodyEndIndex(bodyWithEmptyFinalHeading), false); got.Start != 7 || got.End != 7 {
+		t.Fatalf("sec[0] before empty heading read range = %+v, want {7 7}", got)
+	}
+	if !sectionReachesTabEnd(secsEmpty, secsEmpty[1]) {
+		t.Fatalf("sec[1] (empty final heading) should reach tab end")
+	}
+}

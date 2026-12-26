@@ -193,3 +193,34 @@ func sectionRange(sec SectionInfo, includeHeading bool) IndexRange {
 	}
 	return IndexRange{Start: sec.BodyStartIndex, End: sec.EndIndex}
 }
+
+// sectionReachesTabEnd reports whether sec extends to the end of the tab body
+// (i.e., no subsequent heading has level <= sec.Level).
+func sectionReachesTabEnd(sections []SectionInfo, sec SectionInfo) bool {
+	idx := sec.Index - 1
+	if idx < 0 || idx >= len(sections) {
+		return false
+	}
+	for j := idx + 1; j < len(sections); j++ {
+		if sections[j].Level <= sec.Level {
+			return false
+		}
+	}
+	return true
+}
+
+// sectionReadRange returns the unclamped UTF-16 range used for reading and
+// non-Markdown scanning so trailing 1-code-unit paragraphs at [bodyLimit, bodyEnd)
+// (such as horizontal rules or anchored positioned objects) are included without
+// leaking subsequent headings or the heading itself when includeHeading is false.
+func sectionReadRange(sections []SectionInfo, sec SectionInfo, bodyEnd int64, includeHeading bool) IndexRange {
+	start := sec.HeadingEndIndex
+	if includeHeading {
+		start = sec.HeadingStartIndex
+	}
+	end := sec.EndIndex
+	if sectionReachesTabEnd(sections, sec) {
+		end = bodyEnd
+	}
+	return IndexRange{Start: start, End: end}
+}

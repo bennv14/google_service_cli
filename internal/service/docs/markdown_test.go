@@ -2,6 +2,7 @@
 package docs
 
 import (
+	"strings"
 	"testing"
 
 	docsapi "google.golang.org/api/docs/v1"
@@ -556,5 +557,67 @@ func TestBuildPass1ClearBulletsAndBaselineTextStyleReset(t *testing.T) {
 	}
 	if baselineResetIdx < 0 || boldStyleIdx < 0 || baselineResetIdx >= boldStyleIdx {
 		t.Fatalf("expected baseline UpdateTextStyle reset (%d) before bold span (%d)", baselineResetIdx, boldStyleIdx)
+	}
+}
+
+func TestBuildPass1StyleResetsIncludeIndentFirstLineAndUnderline(t *testing.T) {
+	compiled := CompileMarkdown("Hello")
+	reqs, _ := BuildPass1Requests(compiled, 1, BuildOpts{TabID: "t.0"})
+
+	var sawParaIndentFirstLine, sawTextUnderline bool
+	for _, r := range reqs {
+		if r.UpdateParagraphStyle != nil && containsCSVField(r.UpdateParagraphStyle.Fields, "indentFirstLine") {
+			sawParaIndentFirstLine = true
+		}
+		if r.UpdateTextStyle != nil && containsCSVField(r.UpdateTextStyle.Fields, "underline") {
+			sawTextUnderline = true
+		}
+	}
+	if !sawParaIndentFirstLine {
+		t.Fatalf("expected UpdateParagraphStyle reset mask to include indentFirstLine")
+	}
+	if !sawTextUnderline {
+		t.Fatalf("expected baseline UpdateTextStyle reset mask to include underline")
+	}
+}
+
+func TestMarkdownBRSoftBreakOutsideTableAndNewlineInsideTable(t *testing.T) {
+	// Outside tables: <br> must emit vertical tab ("\v"), not hard paragraph break "\n".
+	docMD := "# Title<br>Sub\n\n- Parent\n  - Line 1<br>Line 2\n\nPara 1<br/>Para 2\n"
+	c := CompileMarkdown(docMD)
+	want := "Title\vSub\nParent\n\tLine 1\vLine 2\nPara 1\vPara 2"
+	if c.Text != want {
+		t.Fatalf("outside-table <br> Text = %q, want %q", c.Text, want)
+	}
+	if len(c.ParagraphStyles) != 4 {
+		t.Fatalf("expected 4 paragraphs (heading, 2 list items, 1 para), got %d: %+v", len(c.ParagraphStyles), c.ParagraphStyles)
+	}
+
+	// Inside table cells: <br> must still emit "\n".
+	tblMD := "| H |\n| - |\n| A<br>B |\n"
+	tc := CompileMarkdown(tblMD)
+	if len(tc.Tables) != 1 || tc.Tables[0].Cells[1][0].Text != "A\nB" {
+		t.Fatalf("table cell <br> text = %+v, want A\\nB", tc.Tables)
+	}
+}
+
+func TestCompileMarkdownDeepNestedListClampsTabsToDocsLimit(t *testing.T) {
+	var b strings.Builder
+	for i := range 11 {
+		b.WriteString(strings.Repeat("  ", i))
+		b.WriteString("- item\n")
+	}
+	b.WriteString("\n| A |\n| - |\n| 1 |\n")
+	c := CompileMarkdown(b.String())
+
+	// Depths 0..10 clamped to max 8 leading tabs: 0+1+2+3+4+5+6+7+8+8+8 = 52.
+	if len(c.Lists) != 1 {
+		t.Fatalf("expected 1 list, got %d", len(c.Lists))
+	}
+	if c.Lists[0].RemovedTabs != 52 {
+		t.Fatalf("RemovedTabs = %d, want 52 (clamped at 8 per item)", c.Lists[0].RemovedTabs)
+	}
+	if strings.Contains(c.Text, strings.Repeat("\t", 9)) {
+		t.Fatalf("expected no item to have >8 leading tabs, got %q", c.Text)
 	}
 }
