@@ -68,3 +68,16 @@ func TestRenderTextRejectsNonTextView(t *testing.T) {
 		t.Fatalf("error should point at a working format, got %q", err)
 	}
 }
+
+func TestValidateFormat(t *testing.T) {
+	for _, valid := range []string{"", "table", "json", "text"} {
+		if err := ValidateFormat(valid); err != nil {
+			t.Errorf("ValidateFormat(%q) = %v, want nil", valid, err)
+		}
+	}
+	for _, invalid := range []string{"jsn", "yaml", "JSON"} {
+		if err := ValidateFormat(invalid); err == nil {
+			t.Errorf("ValidateFormat(%q) = nil, want error", invalid)
+		}
+	}
+}

@@ -224,3 +224,30 @@ func TestDocsServiceRegistered(t *testing.T) {
 		t.Fatal("expected deps to be non-nil")
 	}
 }
+
+func TestInvalidOutputFlagFailsBeforeSubcommandRun(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root, _ := buildRootCmdWithDeps()
+
+	ran := false
+	root.AddCommand(&cobra.Command{
+		Use: "mutate",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ran = true
+			return nil
+		},
+	})
+
+	var buf bytes.Buffer
+	root.SetOut(&buf)
+	root.SetErr(&buf)
+	root.SetArgs([]string{"-o", "jsn", "mutate"})
+
+	err := root.Execute()
+	if err == nil || !strings.Contains(err.Error(), `unknown output format "jsn"`) {
+		t.Fatalf("err = %v, want unknown output format %q", err, "jsn")
+	}
+	if ran {
+		t.Fatal("subcommand RunE ran despite invalid --output format")
+	}
+}
