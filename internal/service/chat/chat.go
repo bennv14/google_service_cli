@@ -208,7 +208,7 @@ func (c *Client) SpaceReadState(ctx context.Context, spaceName string) (string, 
 func (c *Client) LatestMessages(ctx context.Context, parent string, n int) ([]*chatapi.Message, error) {
 	res, err := c.svc.Spaces.Messages.List(parent).Context(ctx).
 		PageSize(int64(n)).
-		OrderBy("create_time DESC").
+		OrderBy("createTime DESC").
 		Fields("messages(" + probeFields + ")").
 		Do()
 	if err != nil {
@@ -226,31 +226,39 @@ func (c *Client) GetMessage(ctx context.Context, name string) (*chatapi.Message,
 }
 
 // DownloadMedia fetches an uploaded attachment's raw byte stream by its resource name
-// and writes it to targetPath. If an error occurs during transfer, any partially written
-// file at targetPath is removed.
-func (c *Client) DownloadMedia(ctx context.Context, resourceName, targetPath string) (err error) {
+// and writes it atomically to targetPath via a temporary file in the same directory.
+// Any transfer, close, or rename error cleans up the temporary file without
+// disturbing a pre-existing file at targetPath.
+func (c *Client) DownloadMedia(ctx context.Context, resourceName, targetPath string) error {
 	resp, err := c.svc.Media.Download(resourceName).Context(ctx).Download()
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 
-	out, err := os.Create(targetPath)
+	tmp, err := os.CreateTemp(filepath.Dir(targetPath), ".gsvc-download-*")
 	if err != nil {
 		return err
 	}
+	tmpPath := tmp.Name()
+	cleanup := true
 	defer func() {
-		closeErr := out.Close()
-		if err != nil {
-			_ = os.Remove(targetPath)
-		} else if closeErr != nil {
-			err = closeErr
+		if cleanup {
+			_ = os.Remove(tmpPath)
 		}
 	}()
 
-	if _, err = io.Copy(out, resp.Body); err != nil {
+	if _, err := io.Copy(tmp, resp.Body); err != nil {
+		_ = tmp.Close()
 		return err
 	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 

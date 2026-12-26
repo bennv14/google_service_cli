@@ -82,4 +82,22 @@ func TestChatEditCLI(t *testing.T) {
 			t.Fatalf("decoded.Text = %q, want %q", decoded.Text, multiLine)
 		}
 	})
+
+	t.Run("empty text fails fast before NewClient", func(t *testing.T) {
+		var out bytes.Buffer
+		deps := testDeps(t, srv, "text", false, &out)
+		deps.NewClient = func(context.Context, ...string) (*http.Client, error) {
+			t.Fatal("NewClient must not be called when edit text is empty")
+			return nil, nil
+		}
+		cmd := New().Command(deps)
+		cmd.SilenceUsage = true
+		cmd.SetOut(&out)
+		cmd.SetErr(new(bytes.Buffer))
+		cmd.SetIn(strings.NewReader("   "))
+		cmd.SetArgs([]string{"edit", "A/t1/m1"})
+		if err := cmd.ExecuteContext(context.Background()); err == nil || !strings.Contains(err.Error(), "empty") {
+			t.Fatalf("err = %v, want empty text error", err)
+		}
+	})
 }

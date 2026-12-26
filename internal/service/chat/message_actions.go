@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,7 +165,8 @@ func (w *Writer) Delete(ctx context.Context, msgRef string, opt DeleteOpts) (Del
 
 // React adds or removes a Unicode emoji reaction on a message.
 func (w *Writer) React(ctx context.Context, msgRef, emoji string, opt ReactOpts) (ReactionResult, error) {
-	if strings.TrimSpace(emoji) == "" {
+	emoji = strings.TrimSpace(emoji)
+	if emoji == "" {
 		return ReactionResult{}, errors.New("emoji cannot be empty")
 	}
 	msgName, _, err := w.resolveMessageName(ctx, msgRef, opt.Space)
@@ -205,16 +205,26 @@ func (w *Writer) React(ctx context.Context, msgRef, emoji string, opt ReactOpts)
 		return ReactionResult{}, fmt.Errorf("the Chat API did not resolve users/me to a numeric ID (got %q)", rsName)
 	}
 
-	filter := fmt.Sprintf("emoji.unicode = %q", emoji)
+	filter := fmt.Sprintf("user.name = %q", meID)
 	reactions, err := w.api.ListReactions(ctx, msgName, filter)
 	if err != nil {
 		return ReactionResult{}, err
 	}
 	var match *chatapi.Reaction
 	for _, r := range reactions {
-		if r != nil && r.User != nil && r.User.Name == meID && r.Emoji != nil && r.Emoji.Unicode == emoji {
+		if r != nil && r.Name != "" && r.User != nil && r.User.Name == meID && r.Emoji != nil && r.Emoji.Unicode == emoji {
 			match = r
 			break
+		}
+	}
+	if match == nil {
+		if norm := stripVS16(emoji); norm != "" {
+			for _, r := range reactions {
+				if r != nil && r.Name != "" && r.User != nil && r.User.Name == meID && r.Emoji != nil && stripVS16(r.Emoji.Unicode) == norm {
+					match = r
+					break
+				}
+			}
 		}
 	}
 	if match == nil {
@@ -234,7 +244,7 @@ func (w *Writer) React(ctx context.Context, msgRef, emoji string, opt ReactOpts)
 
 // Pin pins an existing Google Chat message in its space.
 func (w *Writer) Pin(ctx context.Context, msgRef, spaceID string) (PinResult, error) {
-	msgName, err := resolvePinMessageName(msgRef, spaceID)
+	msgName, err := resolveStrictMessageName(msgRef, spaceID)
 	if err != nil {
 		return PinResult{}, err
 	}
@@ -278,11 +288,11 @@ func (w *Writer) Unpin(ctx context.Context, ref, spaceID string) (PinResult, err
 	}, nil
 }
 
-// resolvePinMessageName validates spaceID strictly via qualifySpaceID (never
+// resolveStrictMessageName validates spaceID strictly via qualifySpaceID (never
 // calling ListSpaces or FindDirectMessage), resolves msgRef into a canonical
 // message resource name (supporting non-dotted client-assigned IDs), and checks
 // for any conflict between the message's space and --space.
-func resolvePinMessageName(msgRef, spaceID string) (string, error) {
+func resolveStrictMessageName(msgRef, spaceID string) (string, error) {
 	var normalizedSpace string
 	if spaceID != "" {
 		s, err := qualifySpaceID(spaceID)
@@ -295,10 +305,11 @@ func resolvePinMessageName(msgRef, spaceID string) (string, error) {
 	msgName, err := qualifyMessage(msgRef, normalizedSpace)
 	if err != nil {
 		// Allow canonical message resource names whose final segment does not
-		// use {tid}.{mid} (e.g. client-assigned IDs).
+		// use {tid}.{mid} (e.g. non-dotted client-assigned IDs).
 		trimmed := strings.TrimSpace(msgRef)
 		parts := strings.Split(trimmed, "/")
-		if len(parts) == 4 && parts[0] == "spaces" && parts[1] != "" && parts[2] == "messages" && parts[3] != "" {
+		if len(parts) == 4 && parts[0] == "spaces" && parts[1] != "" && parts[2] == "messages" &&
+			parts[3] != "" && !strings.Contains(parts[3], ".") {
 			msgName = trimmed
 		} else {
 			return "", err
@@ -306,7 +317,8 @@ func resolvePinMessageName(msgRef, spaceID string) (string, error) {
 	}
 
 	parts := strings.Split(msgName, "/")
-	if len(parts) != 4 || parts[0] != "spaces" || parts[2] != "messages" || !isValidSpaceIDSegment(parts[1]) || !isValidSpaceIDSegment(parts[3]) {
+	if len(parts) != 4 || parts[0] != "spaces" || parts[2] != "messages" ||
+		!isValidSpaceIDSegment(parts[1]) || !isValidMessageIDSegment(parts[3]) {
 		return "", fmt.Errorf("invalid message ID %q", msgRef)
 	}
 	msgSpace := "spaces/" + parts[1]
@@ -318,7 +330,7 @@ func resolvePinMessageName(msgRef, spaceID string) (string, error) {
 
 // resolveUnpinTarget resolves either a pin resource name
 // ("spaces/{sid}/messagePins/{mid}") or any message reference supported by
-// resolvePinMessageName into (msgName, pinName).
+// resolveStrictMessageName into (msgName, pinName).
 func resolveUnpinTarget(ref, spaceID string) (msgName, pinName string, err error) {
 	trimmed := strings.TrimSpace(ref)
 	if m, ok := messageNameFromPin(trimmed); ok {
@@ -326,7 +338,7 @@ func resolveUnpinTarget(ref, spaceID string) (msgName, pinName string, err error
 		if !isValidSpaceIDSegment(sid) {
 			return "", "", fmt.Errorf("invalid space ID %q in pin %q", sid, ref)
 		}
-		if !isValidSpaceIDSegment(mid) {
+		if !isValidMessageIDSegment(mid) {
 			return "", "", fmt.Errorf("invalid pin ID %q", ref)
 		}
 		if spaceID != "" {
@@ -342,7 +354,7 @@ func resolveUnpinTarget(ref, spaceID string) (msgName, pinName string, err error
 		return m, trimmed, nil
 	}
 
-	msgName, err = resolvePinMessageName(ref, spaceID)
+	msgName, err = resolveStrictMessageName(ref, spaceID)
 	if err != nil {
 		return "", "", err
 	}
@@ -406,10 +418,17 @@ func (w *Writer) resolveSendTarget(ctx context.Context, opt SendOpts) (spaceName
 
 func (w *Writer) resolveMessageName(ctx context.Context, msgRef, spaceRef string) (msgName, resolvedSpace string, err error) {
 	if spaceRef != "" {
-		if _, ok := splitSpaceName(spaceRef); ok {
-			resolvedSpace = spaceRef
+		trimmedSpace := strings.TrimSpace(spaceRef)
+		if trimmedSpace == "" {
+			return "", "", fmt.Errorf("space reference must not be empty")
+		}
+		if strings.HasPrefix(trimmedSpace, "spaces/") {
+			resolvedSpace, err = qualifySpaceID(trimmedSpace)
+			if err != nil {
+				return "", "", err
+			}
 		} else {
-			sp, err := resolveSpace(ctx, w.api, spaceRef)
+			sp, err := resolveSpace(ctx, w.api, trimmedSpace)
 			if err != nil {
 				return "", "", err
 			}
@@ -420,11 +439,17 @@ func (w *Writer) resolveMessageName(ctx context.Context, msgRef, spaceRef string
 	msgName, err = qualifyMessage(msgRef, resolvedSpace)
 	if err != nil {
 		// Allow canonical message resource names whose final segment does not
-		// use {tid}.{mid} (e.g. client-assigned IDs) so --reply-to can fall
-		// back to GetMessage.
+		// use {tid}.{mid} (e.g. non-dotted client-assigned IDs) so --reply-to
+		// can fall back to GetMessage.
 		trimmed := strings.TrimSpace(msgRef)
 		parts := strings.Split(trimmed, "/")
-		if len(parts) == 4 && parts[0] == "spaces" && parts[1] != "" && parts[2] == "messages" && parts[3] != "" {
+		if len(parts) == 4 && parts[0] == "spaces" && parts[2] == "messages" &&
+			!strings.Contains(parts[3], ".") &&
+			isValidSpaceIDSegment(parts[1]) && isValidSpaceIDSegment(parts[3]) {
+			msgSpace := "spaces/" + parts[1]
+			if resolvedSpace != "" && msgSpace != resolvedSpace {
+				return "", "", fmt.Errorf("message target space %s conflicts with --space %s", msgSpace, resolvedSpace)
+			}
 			return trimmed, resolvedSpace, nil
 		}
 		return "", "", err
@@ -455,42 +480,6 @@ func (w *Writer) messageSpaceAndThread(ctx context.Context, msgName string) (spa
 	return spaceName, threadName, nil
 }
 
-func resolveThreadRef(ref, resolvedSpace string) (spaceName, threadName string, err error) {
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
-		return "", "", errors.New("thread reference cannot be empty")
-	}
-	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
-		u, err := url.Parse(ref)
-		if err != nil {
-			return "", "", fmt.Errorf("invalid thread URL %q: %w", ref, err)
-		}
-		parts := strings.FieldsFunc(strings.Trim(u.Path, "/"), func(r rune) bool { return r == '/' })
-		for i, part := range parts {
-			if part == "room" && len(parts) >= i+3 {
-				sid, tid := parts[i+1], parts[i+2]
-				return "spaces/" + sid, "spaces/" + sid + "/threads/" + tid, nil
-			}
-		}
-		return "", "", fmt.Errorf("invalid chat thread URL %q: expected path containing /room/{spaceId}/{threadId}", ref)
-	}
-	if strings.HasPrefix(ref, "spaces/") {
-		sid, _, ok := splitThreadName(ref)
-		if !ok {
-			return "", "", fmt.Errorf("invalid thread resource name %q: expected format spaces/{spaceId}/threads/{threadId}", ref)
-		}
-		return "spaces/" + sid, ref, nil
-	}
-	if strings.Contains(ref, "/") {
-		return "", "", fmt.Errorf("invalid thread ID %q: expected spaces/{spaceId}/threads/{threadId}, URL, or short thread ID with --space", ref)
-	}
-	sid, ok := splitSpaceName(resolvedSpace)
-	if !ok {
-		return "", "", errors.New("--space is required when --thread is a short thread ID")
-	}
-	return resolvedSpace, "spaces/" + sid + "/threads/" + ref, nil
-}
-
 func spaceFromMessageName(msgName string) (string, bool) {
 	parts := strings.Split(msgName, "/")
 	if len(parts) == 4 && parts[0] == "spaces" && parts[1] != "" && parts[2] == "messages" && parts[3] != "" {
@@ -499,8 +488,15 @@ func spaceFromMessageName(msgName string) (string, bool) {
 	return "", false
 }
 
+func stripVS16(s string) string {
+	return strings.ReplaceAll(s, "\ufe0f", "")
+}
+
 func validateAttachments(paths []string) error {
 	for _, p := range paths {
+		if strings.TrimSpace(p) == "" {
+			return errors.New("attachment path cannot be empty")
+		}
 		cleaned := filepath.Clean(p)
 		info, err := os.Stat(cleaned)
 		if err != nil {
@@ -508,6 +504,9 @@ func validateAttachments(paths []string) error {
 		}
 		if info.IsDir() {
 			return fmt.Errorf("attachment %q is a directory, expected a file", p)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("attachment %q is not a regular file", p)
 		}
 		f, err := os.Open(cleaned)
 		if err != nil {
@@ -543,10 +542,14 @@ func (w *Writer) toSingleMessage(ctx context.Context, m *chatapi.Message) (Singl
 	if m == nil {
 		return SingleMessage{}, errors.New("chat API returned an empty message")
 	}
+	var meID string
+	if m.Sender != nil {
+		meID = m.Sender.Name
+	}
 	var mi MessageInfo
 	if m.CreateTime != "" {
 		var ok bool
-		mi, ok = messageInfo(m, time.Time{}, false, "")
+		mi, ok = messageInfo(m, time.Time{}, false, meID)
 		if !ok {
 			return SingleMessage{}, fmt.Errorf("malformed message create time in message %s", m.Name)
 		}
@@ -567,6 +570,7 @@ func (w *Writer) toSingleMessage(ctx context.Context, m *chatapi.Message) (Singl
 				ID:   m.Sender.Name,
 				Name: m.Sender.DisplayName,
 				Type: m.Sender.Type,
+				IsMe: m.Sender.Name != "",
 			}
 			if mi.Sender.Name == "" {
 				mi.Sender.Name = m.Sender.Name
@@ -575,9 +579,9 @@ func (w *Writer) toSingleMessage(ctx context.Context, m *chatapi.Message) (Singl
 	}
 
 	var warnings []string
-	if w.dir != nil && mi.Sender.ID != "" {
+	if w.dir != nil && mi.Sender.ID != "" && mi.Sender.Type != "BOT" {
 		resolved, err := w.dir.Lookup(ctx, []string{mi.Sender.ID})
-		if err != nil {
+		if err != nil && !isContextErr(err) {
 			warnings = append(warnings, nameWarning(err))
 		}
 		if p, ok := resolved[mi.Sender.ID]; ok {

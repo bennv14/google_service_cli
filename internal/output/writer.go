@@ -31,6 +31,17 @@ type writer struct {
 	w      io.Writer
 }
 
+// ValidateFormat reports whether format is a supported output format
+// ("", "table", "json", or "text").
+func ValidateFormat(format string) error {
+	switch format {
+	case "", "table", "json", "text":
+		return nil
+	default:
+		return fmt.Errorf("unknown output format %q", format)
+	}
+}
+
 // NewWriter returns a Writer. format is "table" (default), "json", or "text".
 func NewWriter(format string, w io.Writer) Writer {
 	if format == "" {

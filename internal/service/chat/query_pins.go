@@ -3,14 +3,10 @@ package chat
 import (
 	"context"
 	"errors"
-	"fmt"
-	"strings"
 	"sync"
 	"time"
 
 	chatapi "google.golang.org/api/chat/v1"
-
-	"github.com/bennv14/google_service_cli/internal/gerr"
 )
 
 // PinsQuery configures Engine.Pins.
@@ -52,9 +48,12 @@ func (e *Engine) Pins(ctx context.Context, q PinsQuery) (Result, error) {
 		spaceNames = append(spaceNames, name)
 	}
 
-	fetched := e.fetchSpacesAndPins(ctx, spaceNames)
+	fetched, globalErr := e.fetchSpacesAndPins(ctx, spaceNames)
 	if ctx.Err() != nil {
 		return Result{}, ctx.Err()
+	}
+	if globalErr != nil {
+		return Result{}, globalErr
 	}
 
 	healthy := make([]pinSpaceFetch, 0, len(fetched))
@@ -71,12 +70,7 @@ func (e *Engine) Pins(ctx context.Context, q PinsQuery) (Result, error) {
 		return Result{}, spaceErrs[0].Err
 	}
 	if len(spaceNames) > 1 && len(healthy) == 0 {
-		var b strings.Builder
-		b.WriteString("all spaces failed:")
-		for _, se := range spaceErrs {
-			fmt.Fprintf(&b, "\n  %s: %v", se.SpaceID, gerr.Friendly(se.Err))
-		}
-		return Result{}, errors.New(b.String())
+		return Result{}, formatAllSpacesFailedError(spaceErrs)
 	}
 
 	var refs []pinMsgRef
@@ -93,8 +87,15 @@ func (e *Engine) Pins(ctx context.Context, q PinsQuery) (Result, error) {
 
 	var meID string
 	if len(refs) > 0 {
-		if id, err := e.userID(ctx, healthy[refs[0].spaceIdx].space.Name); err == nil {
+		healthySpaces := make([]*chatapi.Space, 0, len(healthy))
+		for _, h := range healthy {
+			healthySpaces = append(healthySpaces, h.space)
+		}
+		if id, err := e.userIDFromSpaces(ctx, healthySpaces); err == nil {
 			meID = id
+		}
+		if ctx.Err() != nil {
+			return Result{}, ctx.Err()
 		}
 	}
 
@@ -104,9 +105,12 @@ func (e *Engine) Pins(ctx context.Context, q PinsQuery) (Result, error) {
 	}
 
 	if len(refs) > 0 {
-		rawMsgs, failures := e.hydratePinnedMessages(ctx, refs)
+		rawMsgs, failures, globalErr := e.hydratePinnedMessages(ctx, refs)
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
+		}
+		if globalErr != nil {
+			return Result{}, globalErr
 		}
 		if failures > 0 {
 			e.warn(plural(failures, "pinned message", "pinned messages") + ": could not be read")
@@ -125,9 +129,15 @@ func (e *Engine) Pins(ctx context.Context, q PinsQuery) (Result, error) {
 
 	scans = applyLimit(scans, q.Limit)
 	e.resolveNames(ctx, scans)
+	if ctx.Err() != nil {
+		return Result{}, ctx.Err()
+	}
 	groups := group(scans, Query{AccountIndex: q.AccountIndex}, time.Time{}, e.dir)
 	if !q.skipThreadTitles {
 		e.resolveThreadTitles(ctx, groups)
+		if ctx.Err() != nil {
+			return Result{}, ctx.Err()
+		}
 	}
 	e.saveNames()
 
@@ -146,28 +156,49 @@ func (e *Engine) Pins(ctx context.Context, q PinsQuery) (Result, error) {
 	return res, nil
 }
 
-func (e *Engine) fetchSpacesAndPins(ctx context.Context, spaceNames []string) []pinSpaceFetch {
+func (e *Engine) fetchSpacesAndPins(ctx context.Context, spaceNames []string) ([]pinSpaceFetch, error) {
+	fctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	fetched := make([]pinSpaceFetch, len(spaceNames))
 	var wg sync.WaitGroup
+	var globalMu sync.Mutex
+	var globalErr error
 	sem := make(chan struct{}, maxConcurrentSpaces)
+
+	recordGlobal := func(err error) bool {
+		if isGlobalAPIError(err) && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+			globalMu.Lock()
+			if globalErr == nil {
+				globalErr = err
+			}
+			globalMu.Unlock()
+			cancel()
+			return true
+		}
+		return false
+	}
 
 launch:
 	for i, name := range spaceNames {
 		select {
 		case sem <- struct{}{}:
-		case <-ctx.Done():
-			for j := i; j < len(spaceNames); j++ {
-				fetched[j].err = &SpaceError{SpaceID: spaceNames[j], Err: ctx.Err()}
-			}
+		case <-fctx.Done():
 			break launch
 		}
 		wg.Add(1)
 		go func(i int, name string) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			if fctx.Err() != nil {
+				return
+			}
 
-			sp, err := e.api.GetSpace(ctx, name)
+			sp, err := e.api.GetSpace(fctx, name)
 			if err != nil {
+				if recordGlobal(err) || (fctx.Err() != nil && isContextErr(err)) {
+					return
+				}
 				fetched[i].err = &SpaceError{SpaceID: name, Err: err}
 				return
 			}
@@ -177,8 +208,11 @@ launch:
 				sp.Name = name
 			}
 
-			pins, err := e.api.ListMessagePins(ctx, name)
+			pins, err := e.api.ListMessagePins(fctx, name)
 			if err != nil {
+				if recordGlobal(err) || (fctx.Err() != nil && isContextErr(err)) {
+					return
+				}
 				fetched[i].err = &SpaceError{SpaceID: name, SpaceName: sp.DisplayName, Err: err}
 				return
 			}
@@ -187,30 +221,50 @@ launch:
 		}(i, name)
 	}
 	wg.Wait()
-	return fetched
+	if globalErr != nil {
+		return nil, globalErr
+	}
+	return fetched, nil
 }
 
-func (e *Engine) hydratePinnedMessages(ctx context.Context, refs []pinMsgRef) ([]*chatapi.Message, int) {
+func (e *Engine) hydratePinnedMessages(ctx context.Context, refs []pinMsgRef) ([]*chatapi.Message, int, error) {
+	hctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	out := make([]*chatapi.Message, len(refs))
 	failed := make([]bool, len(refs))
 
 	var wg sync.WaitGroup
+	var globalMu sync.Mutex
+	var globalErr error
 	sem := make(chan struct{}, maxConcurrentSpaces)
 
 launch:
 	for i, ref := range refs {
 		select {
 		case sem <- struct{}{}:
-		case <-ctx.Done():
+		case <-hctx.Done():
 			break launch
 		}
 		wg.Add(1)
 		go func(i int, msgName string) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			if hctx.Err() != nil {
+				return
+			}
 
-			m, err := e.api.GetMessage(ctx, msgName)
+			m, err := e.api.GetMessage(hctx, msgName)
 			if err != nil {
+				if isGlobalAPIError(err) && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+					globalMu.Lock()
+					if globalErr == nil {
+						globalErr = err
+					}
+					globalMu.Unlock()
+					cancel()
+					return
+				}
 				failed[i] = true
 				return
 			}
@@ -218,6 +272,9 @@ launch:
 		}(i, ref.msgName)
 	}
 	wg.Wait()
+	if globalErr != nil {
+		return nil, 0, globalErr
+	}
 
 	n := 0
 	for _, f := range failed {
@@ -225,5 +282,5 @@ launch:
 			n++
 		}
 	}
-	return out, n
+	return out, n, nil
 }

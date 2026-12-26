@@ -2,11 +2,16 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
+	"unicode"
 
 	chatapi "google.golang.org/api/chat/v1"
+
+	"github.com/bennv14/google_service_cli/internal/gerr"
 )
 
 // spaceTypeAliases maps the --type flag's values onto Space.spaceType.
@@ -23,7 +28,7 @@ func matchesSpaceType(sp *chatapi.Space, types []string) bool {
 		return true
 	}
 	for _, t := range types {
-		if spaceTypeAliases[strings.ToLower(t)] == sp.SpaceType {
+		if alias, ok := spaceTypeAliases[strings.ToLower(strings.TrimSpace(t))]; ok && alias == sp.SpaceType {
 			return true
 		}
 	}
@@ -45,11 +50,41 @@ func (e *Engine) resolveSpace(ctx context.Context, ref string) (*chatapi.Space, 
 // and resolved to the DM with them; anything else is matched against display
 // names. Nothing is cached: every command re-resolves, which costs one extra
 // call but never shows a stale answer.
+// isValidEmailRef checks that a user-supplied DM email reference has non-empty
+// local and domain parts and contains no whitespace, control characters, or
+// URL path/query delimiters.
+func isValidEmailRef(ref string) bool {
+	local, domain, ok := strings.Cut(ref, "@")
+	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
+		return false
+	}
+	for _, r := range ref {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+		if strings.ContainsRune("/\\?#%", r) {
+			return false
+		}
+	}
+	return true
+}
+
 func resolveSpace(ctx context.Context, api spaceResolver, ref string) (*chatapi.Space, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil, fmt.Errorf("space reference must not be empty")
+	}
 	switch {
 	case strings.HasPrefix(ref, "spaces/"):
-		return api.GetSpace(ctx, ref)
+		name, err := qualifySpaceID(ref)
+		if err != nil {
+			return nil, err
+		}
+		return api.GetSpace(ctx, name)
 	case strings.Contains(ref, "@"):
+		if !isValidEmailRef(ref) {
+			return nil, fmt.Errorf("invalid email reference %q", ref)
+		}
 		return api.FindDirectMessage(ctx, "users/"+ref)
 	}
 
@@ -60,6 +95,9 @@ func resolveSpace(ctx context.Context, api spaceResolver, ref string) (*chatapi.
 	var exact, partial []*chatapi.Space
 	lower := strings.ToLower(ref)
 	for _, sp := range spaces {
+		if sp.Name == "spaces/"+ref {
+			return sp, nil
+		}
 		name := strings.ToLower(sp.DisplayName)
 		switch {
 		case name == lower:
@@ -81,7 +119,7 @@ func resolveSpace(ctx context.Context, api spaceResolver, ref string) (*chatapi.
 		var b strings.Builder
 		fmt.Fprintf(&b, "%q matches %d spaces; use one of these IDs:", ref, len(candidates))
 		for _, sp := range candidates {
-			fmt.Fprintf(&b, "\n  %s  (%s)", sp.DisplayName, sp.Name)
+			fmt.Fprintf(&b, "\n  %s  (%s)", sanitizeInline(sp.DisplayName), sanitizeInline(sp.Name))
 		}
 		return nil, fmt.Errorf("%s", b.String())
 	}
@@ -129,7 +167,7 @@ func (e *Engine) spaceNames(ctx context.Context, spaces []*chatapi.Space) map[st
 			continue
 		}
 		if cache != nil {
-			if p, ok := cache.Recall(sp.Name); ok {
+			if p, ok := cache.Recall(sp.Name); ok && p.Name != "" {
 				out[sp.Name] = p.Name
 				continue
 			}
@@ -140,11 +178,30 @@ func (e *Engine) spaceNames(ctx context.Context, spaces []*chatapi.Space) map[st
 		return out
 	}
 
-	// Our own ID is what keeps a DM from being named after us. Failing to learn
-	// it only risks a wrong-looking name, so it is not worth failing over.
-	meID, _ := e.userID(ctx, probe[0].Name)
+	// Our own ID is what keeps a DM from being named after us. Probe across all
+	// spaces (including named ones) and bail out if we cannot learn meID so we
+	// never poison the 30-day disk cache with the caller's own name.
+	meID, err := e.userIDFromSpaces(ctx, spaces)
+	if ctx.Err() != nil {
+		return out
+	}
+	if err != nil {
+		if !isContextErr(err) {
+			e.warn(fmt.Sprintf("cannot resolve DM names: %v", gerr.Friendly(err)))
+		}
+		return out
+	}
+	if meID == "" {
+		return out
+	}
 
-	senders := e.probeSenders(ctx, probe, meID)
+	senders, probeErr := e.probeSenders(ctx, probe, meID)
+	if ctx.Err() != nil {
+		return out
+	}
+	if probeErr != nil {
+		e.warn(fmt.Sprintf("cannot resolve DM names: %v", gerr.Friendly(probeErr)))
+	}
 	ids := make([]string, 0, len(senders))
 	seen := map[string]bool{}
 	for _, id := range senders {
@@ -156,13 +213,14 @@ func (e *Engine) spaceNames(ctx context.Context, spaces []*chatapi.Space) map[st
 	if len(ids) == 0 {
 		return out
 	}
+	sort.Strings(ids)
 	people, err := e.dir.Lookup(ctx, ids)
-	if err != nil {
+	if err != nil && !isContextErr(err) {
 		e.warn(nameWarning(err))
 	}
 	for spaceName, senderID := range senders {
 		p, ok := people[senderID]
-		if !ok {
+		if !ok || p.Name == "" {
 			continue
 		}
 		out[spaceName] = p.Name
@@ -174,26 +232,42 @@ func (e *Engine) spaceNames(ctx context.Context, spaces []*chatapi.Space) map[st
 }
 
 // probeSenders finds the other party in each space by reading its newest
-// messages. A space we cannot read simply goes unnamed.
-func (e *Engine) probeSenders(ctx context.Context, spaces []*chatapi.Space, meID string) map[string]string {
+// messages. A space we cannot read simply goes unnamed; global auth/scope/429
+// errors short-circuit the fan-out.
+func (e *Engine) probeSenders(ctx context.Context, spaces []*chatapi.Space, meID string) (map[string]string, error) {
+	pctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	out := make(map[string]string, len(spaces))
 	var mu sync.Mutex
+	var globalErr error
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, maxConcurrentSpaces)
 launch:
 	for _, sp := range spaces {
 		select {
 		case sem <- struct{}{}:
-		case <-ctx.Done():
+		case <-pctx.Done():
 			break launch
 		}
 		wg.Add(1)
 		go func(sp *chatapi.Space) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			if pctx.Err() != nil {
+				return
+			}
 
-			msgs, err := e.api.LatestMessages(ctx, sp.Name, spaceProbeMessages)
+			msgs, err := e.api.LatestMessages(pctx, sp.Name, spaceProbeMessages)
 			if err != nil {
+				if isGlobalAPIError(err) && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+					mu.Lock()
+					if globalErr == nil {
+						globalErr = err
+					}
+					mu.Unlock()
+					cancel()
+				}
 				return
 			}
 			for _, m := range msgs {
@@ -208,7 +282,7 @@ launch:
 		}(sp)
 	}
 	wg.Wait()
-	return out
+	return out, globalErr
 }
 
 // Spaces lists the spaces the caller belongs to. Without UnreadOnly this is a
@@ -223,6 +297,7 @@ func (e *Engine) Spaces(ctx context.Context, q Query) (SpaceList, error) {
 			return SpaceList{}, err
 		}
 		var out SpaceList
+		out.Errors = res.Errors
 		out.Warnings = res.Warnings
 		for _, sg := range res.Spaces {
 			if sg.Space.UnreadCount == 0 {
@@ -238,6 +313,9 @@ func (e *Engine) Spaces(ctx context.Context, q Query) (SpaceList, error) {
 		return SpaceList{}, err
 	}
 	names := e.spaceNames(ctx, spaces)
+	if ctx.Err() != nil {
+		return SpaceList{}, ctx.Err()
+	}
 	out := SpaceList{Spaces: make([]SpaceInfo, 0, len(spaces))}
 	for _, sp := range spaces {
 		name := sp.DisplayName

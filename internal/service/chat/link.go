@@ -21,6 +21,7 @@
 package chat
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -88,7 +89,7 @@ func spaceLink(spaceName, spaceURI, accountIndex string) string {
 	if !ok {
 		return ""
 	}
-	if accountIndex == "" {
+	if !isASCIIAllDigits(accountIndex) {
 		accountIndex = "0"
 	}
 	return chatBaseURL + "/u/" + accountIndex + "/app/chat/" + sid
@@ -147,54 +148,66 @@ func qualifyMessage(ref, spaceFlag string) (string, error) {
 		return "", fmt.Errorf("message ID cannot be empty")
 	}
 
+	var normalizedSpace string
+	if spaceFlag != "" {
+		s, err := qualifySpaceID(spaceFlag)
+		if err != nil {
+			return "", err
+		}
+		normalizedSpace = s
+	}
+
+	buildAndCheck := func(sid, tid, mid string) (string, error) {
+		if !isValidSpaceIDSegment(sid) || !isValidSpaceIDSegment(tid) || !isValidSpaceIDSegment(mid) ||
+			strings.Contains(tid, ".") || strings.Contains(mid, ".") {
+			return "", fmt.Errorf("invalid message ID %q", ref)
+		}
+		msgSpace := "spaces/" + sid
+		if normalizedSpace != "" && msgSpace != normalizedSpace {
+			return "", fmt.Errorf("message target space %s conflicts with --space %s", msgSpace, normalizedSpace)
+		}
+		return fmt.Sprintf("spaces/%s/messages/%s.%s", sid, tid, mid), nil
+	}
+
 	// 1. Full resource name: spaces/{sid}/messages/{tid}.{mid}
 	if strings.HasPrefix(ref, "spaces/") {
-		if _, _, _, ok := splitMessageName(ref); ok {
-			return ref, nil
+		if sid, tid, mid, ok := splitMessageName(ref); ok {
+			return buildAndCheck(sid, tid, mid)
 		}
 		return "", fmt.Errorf("invalid message resource name %q: expected format spaces/{spaceId}/messages/{threadId}.{messageId}", ref)
 	}
 
 	// 2. Web URL: https://chat.google.com/...
 	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
-		u, err := url.Parse(ref)
+		sid, tid, mid, hasMid, err := parseChatURL(ref)
 		if err != nil {
-			return "", fmt.Errorf("invalid message URL %q: %w", ref, err)
+			return "", fmt.Errorf("invalid chat message URL %q: %w", ref, err)
 		}
-		parts := strings.FieldsFunc(strings.Trim(u.Path, "/"), func(r rune) bool { return r == '/' })
-		// Find "room" segment in URL path: .../room/{sid}/{tid}/{mid}
-		for i, part := range parts {
-			if part == "room" && len(parts) >= i+4 {
-				sid, tid, mid := parts[i+1], parts[i+2], parts[i+3]
-				return fmt.Sprintf("spaces/%s/messages/%s.%s", sid, tid, mid), nil
-			}
+		if !hasMid {
+			return "", fmt.Errorf("invalid chat message URL %q: expected path containing /(room|dm)/{spaceId}/{threadId}/{messageId}", ref)
 		}
-		return "", fmt.Errorf("invalid chat message URL %q: expected path containing /room/{spaceId}/{threadId}/{messageId}", ref)
+		return buildAndCheck(sid, tid, mid)
 	}
 
 	// 3. 3-segment format: sid/tid/mid
 	parts := strings.Split(ref, "/")
 	if len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != "" {
-		return fmt.Sprintf("spaces/%s/messages/%s.%s", parts[0], parts[1], parts[2]), nil
+		return buildAndCheck(parts[0], parts[1], parts[2])
 	}
 
 	// 4. Short form with space flag
-	if spaceFlag != "" {
-		sid := spaceFlag
-		if s, ok := splitSpaceName(spaceFlag); ok {
-			sid = s
-		}
-		sid = strings.TrimPrefix(sid, "spaces/")
+	if normalizedSpace != "" {
+		sid, _ := splitSpaceName(normalizedSpace)
 
-		// Could be "tid.mid" or "tid/mid"
-		if strings.Contains(ref, ".") {
+		// Could be "tid.mid" (no slashes) or "tid/mid"
+		if !strings.Contains(ref, "/") && strings.Contains(ref, ".") {
 			t, m, found := strings.Cut(ref, ".")
-			if found && t != "" && m != "" {
-				return fmt.Sprintf("spaces/%s/messages/%s.%s", sid, t, m), nil
+			if found && t != "" && m != "" && !strings.Contains(m, ".") {
+				return buildAndCheck(sid, t, m)
 			}
 		}
-		if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
-			return fmt.Sprintf("spaces/%s/messages/%s.%s", sid, parts[0], parts[1]), nil
+		if len(parts) == 2 && parts[0] != "" && parts[1] != "" && !strings.Contains(parts[0], ".") && !strings.Contains(parts[1], ".") {
+			return buildAndCheck(sid, parts[0], parts[1])
 		}
 	}
 
@@ -234,6 +247,116 @@ func isValidSpaceIDSegment(s string) bool {
 		}
 	}
 	return true
+}
+
+func isValidThreadIDSegment(s string) bool {
+	return isValidSpaceIDSegment(s) && !strings.Contains(s, ".")
+}
+
+// isValidMessageIDSegment reports whether seg is either a valid non-dotted
+// client-assigned message ID or a valid "{tid}.{mid}" pair with exactly one dot.
+func isValidMessageIDSegment(seg string) bool {
+	if !strings.Contains(seg, ".") {
+		return isValidSpaceIDSegment(seg)
+	}
+	t, m, ok := strings.Cut(seg, ".")
+	if !ok || t == "" || m == "" || strings.Contains(m, ".") {
+		return false
+	}
+	return isValidSpaceIDSegment(t) && isValidSpaceIDSegment(m)
+}
+
+func isASCIIAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// parseChatURL parses an HTTPS chat.google.com room or dm URL using the raw
+// escaped path so percent-encoded slashes (%2F) cannot split segments.
+// Accepted path shapes:
+//
+//	/(room|dm)/{sid}/{tid}[/{mid}]
+//	/u/{digits}/(room|dm)/{sid}/{tid}[/{mid}]
+func parseChatURL(ref string) (sid, tid, mid string, hasMid bool, err error) {
+	u, err := url.Parse(ref)
+	if err != nil {
+		return "", "", "", false, err
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return "", "", "", false, errors.New("expected https scheme")
+	}
+	if u.User != nil || !strings.EqualFold(u.Host, "chat.google.com") {
+		return "", "", "", false, errors.New("expected host chat.google.com")
+	}
+	escaped := strings.TrimPrefix(u.EscapedPath(), "/")
+	escaped = strings.TrimSuffix(escaped, "/")
+	if escaped == "" {
+		return "", "", "", false, errors.New("expected path containing /(room|dm)/{spaceId}/{threadId}")
+	}
+	parts := strings.Split(escaped, "/")
+	var tail []string
+	switch {
+	case len(parts) >= 1 && (parts[0] == "room" || parts[0] == "dm"):
+		tail = parts[1:]
+	case len(parts) >= 3 && parts[0] == "u" && isASCIIAllDigits(parts[1]) && (parts[2] == "room" || parts[2] == "dm"):
+		tail = parts[3:]
+	default:
+		return "", "", "", false, errors.New("expected path /(room|dm)/... or /u/{index}/(room|dm)/...")
+	}
+	if len(tail) != 2 && len(tail) != 3 {
+		return "", "", "", false, errors.New("expected /(room|dm)/{spaceId}/{threadId}[/{messageId}]")
+	}
+	sid, tid = tail[0], tail[1]
+	if !isValidSpaceIDSegment(sid) || !isValidThreadIDSegment(tid) {
+		return "", "", "", false, errors.New("invalid space or thread ID segment")
+	}
+	if len(tail) == 3 {
+		mid = tail[2]
+		if !isValidThreadIDSegment(mid) {
+			return "", "", "", false, errors.New("invalid message ID segment")
+		}
+		hasMid = true
+	}
+	return sid, tid, mid, hasMid, nil
+}
+
+// resolveThreadRef resolves a thread URL, canonical thread resource name, or
+// short thread ID (paired with resolvedSpace) into canonical space and thread
+// resource names.
+func resolveThreadRef(ref, resolvedSpace string) (spaceName, threadName string, err error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", "", errors.New("thread reference cannot be empty")
+	}
+	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
+		sid, tid, _, _, err := parseChatURL(ref)
+		if err != nil {
+			return "", "", fmt.Errorf("invalid chat thread URL %q: %w", ref, err)
+		}
+		return "spaces/" + sid, "spaces/" + sid + "/threads/" + tid, nil
+	}
+	if strings.HasPrefix(ref, "spaces/") {
+		sid, tid, ok := splitThreadName(ref)
+		if !ok || !isValidSpaceIDSegment(sid) || !isValidThreadIDSegment(tid) {
+			return "", "", fmt.Errorf("invalid thread resource name %q: expected format spaces/{spaceId}/threads/{threadId}", ref)
+		}
+		return "spaces/" + sid, ref, nil
+	}
+	if strings.Contains(ref, "/") || !isValidThreadIDSegment(ref) {
+		return "", "", fmt.Errorf("invalid thread ID %q: expected spaces/{spaceId}/threads/{threadId}, URL, or short thread ID with --space", ref)
+	}
+	sid, ok := splitSpaceName(resolvedSpace)
+	if !ok {
+		return "", "", errors.New("--space is required when --thread is a short thread ID")
+	}
+	return resolvedSpace, "spaces/" + sid + "/threads/" + ref, nil
 }
 
 // splitPinName splits "spaces/{sid}/messagePins/{mid}".

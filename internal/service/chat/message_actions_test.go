@@ -697,14 +697,87 @@ func TestWriterReact(t *testing.T) {
 		if err != nil {
 			t.Fatalf("React --remove error: %v", err)
 		}
-		if api.lastReactionList.filter != `emoji.unicode = "👍"` {
-			t.Fatalf("filter = %q", api.lastReactionList.filter)
+		if api.lastReactionList.filter != `user.name = "users/100"` {
+			t.Fatalf("filter = %q, want %q", api.lastReactionList.filter, `user.name = "users/100"`)
 		}
 		if len(api.deletedReactions) != 1 || api.deletedReactions[0] != "spaces/A/messages/t1.m1/reactions/r_me" {
 			t.Fatalf("deletedReactions = %v", api.deletedReactions)
 		}
 		if res.Action != "removed" || res.Name != "spaces/A/messages/t1.m1/reactions/r_me" {
 			t.Fatalf("res = %+v", res)
+		}
+	})
+
+	t.Run("remove handles multi-codepoint VS16 and ZWJ emoji without Go escape corruption", func(t *testing.T) {
+		for _, emoji := range []string{"❤️", "⚠️", "👨‍👩‍👧", "1️⃣"} {
+			t.Run(emoji, func(t *testing.T) {
+				api := &fakeWriteAPI{
+					readStateName: "users/100/spaces/A/spaceReadState",
+					reactions: []*chatapi.Reaction{
+						{Name: "spaces/A/messages/t1.m1/reactions/r_other_emoji", Emoji: &chatapi.Emoji{Unicode: "👍"}, User: &chatapi.User{Name: "users/100"}},
+						{Name: "spaces/A/messages/t1.m1/reactions/r_target", Emoji: &chatapi.Emoji{Unicode: emoji}, User: &chatapi.User{Name: "users/100"}},
+					},
+				}
+				w := NewWriter(api, nil)
+				res, err := w.React(ctx, "A/t1/m1", emoji, ReactOpts{Remove: true})
+				if err != nil {
+					t.Fatalf("React --remove(%q) error: %v", emoji, err)
+				}
+				if api.lastReactionList.filter != `user.name = "users/100"` {
+					t.Fatalf("filter = %q, want %q", api.lastReactionList.filter, `user.name = "users/100"`)
+				}
+				if strings.Contains(api.lastReactionList.filter, `\u`) {
+					t.Fatalf("filter must not contain Go unicode escapes: %q", api.lastReactionList.filter)
+				}
+				if len(api.deletedReactions) != 1 || api.deletedReactions[0] != "spaces/A/messages/t1.m1/reactions/r_target" {
+					t.Fatalf("deletedReactions = %v", api.deletedReactions)
+				}
+				if res.Action != "removed" || res.Emoji != emoji {
+					t.Fatalf("res = %+v", res)
+				}
+			})
+		}
+	})
+
+	t.Run("trims whitespace on add and matches VS16 variants on remove", func(t *testing.T) {
+		api := &fakeWriteAPI{}
+		w := NewWriter(api, nil)
+		res, err := w.React(ctx, "A/t1/m1", " 👍 ", ReactOpts{})
+		if err != nil {
+			t.Fatalf("React add padded error: %v", err)
+		}
+		if res.Emoji != "👍" || len(api.createdReactions) != 1 || api.createdReactions[0].unicode != "👍" {
+			t.Fatalf("createdReactions=%+v res=%+v, want trimmed 👍", api.createdReactions, res)
+		}
+
+		// CLI passes VS16 "❤️", server stores bare "❤".
+		api2 := &fakeWriteAPI{
+			readStateName: "users/100/spaces/A/spaceReadState",
+			reactions: []*chatapi.Reaction{
+				{Name: "spaces/A/messages/t1.m1/reactions/r_bare", Emoji: &chatapi.Emoji{Unicode: "❤"}, User: &chatapi.User{Name: "users/100"}},
+			},
+		}
+		w2 := NewWriter(api2, nil)
+		if _, err := w2.React(ctx, "A/t1/m1", " ❤️ ", ReactOpts{Remove: true}); err != nil {
+			t.Fatalf("React --remove(❤️ matching ❤) error: %v", err)
+		}
+		if len(api2.deletedReactions) != 1 || api2.deletedReactions[0] != "spaces/A/messages/t1.m1/reactions/r_bare" {
+			t.Fatalf("deletedReactions = %v", api2.deletedReactions)
+		}
+
+		// CLI passes bare "❤", server stores VS16 "❤️".
+		api3 := &fakeWriteAPI{
+			readStateName: "users/100/spaces/A/spaceReadState",
+			reactions: []*chatapi.Reaction{
+				{Name: "spaces/A/messages/t1.m1/reactions/r_vs16", Emoji: &chatapi.Emoji{Unicode: "❤️"}, User: &chatapi.User{Name: "users/100"}},
+			},
+		}
+		w3 := NewWriter(api3, nil)
+		if _, err := w3.React(ctx, "A/t1/m1", "❤", ReactOpts{Remove: true}); err != nil {
+			t.Fatalf("React --remove(❤ matching ❤️) error: %v", err)
+		}
+		if len(api3.deletedReactions) != 1 || api3.deletedReactions[0] != "spaces/A/messages/t1.m1/reactions/r_vs16" {
+			t.Fatalf("deletedReactions = %v", api3.deletedReactions)
 		}
 	})
 
@@ -722,6 +795,44 @@ func TestWriterReact(t *testing.T) {
 		}
 		if len(api.deletedReactions) != 0 {
 			t.Fatal("DeleteReaction must not be called")
+		}
+	})
+
+	t.Run("delete, edit, and react reject conflicting --space without mutating", func(t *testing.T) {
+		api := &fakeWriteAPI{
+			spaces: []*chatapi.Space{
+				{Name: "spaces/A", DisplayName: "Alpha"},
+				{Name: "spaces/B", DisplayName: "Beta"},
+			},
+		}
+		w := NewWriter(api, nil)
+
+		if _, err := w.Delete(ctx, "A/t1/m1", DeleteOpts{Space: "Beta", Yes: true}); err == nil || !strings.Contains(err.Error(), "conflicts") {
+			t.Fatalf("Delete expected conflict error, got %v", err)
+		}
+		if len(api.deletedMessages) != 0 {
+			t.Fatalf("Delete must not call DeleteMessage on conflict, got %v", api.deletedMessages)
+		}
+
+		if _, err := w.Edit(ctx, "A/t1/m1", "Beta", "updated"); err == nil || !strings.Contains(err.Error(), "conflicts") {
+			t.Fatalf("Edit expected conflict error, got %v", err)
+		}
+		if len(api.patchedMessages) != 0 {
+			t.Fatalf("Edit must not call PatchMessage on conflict, got %+v", api.patchedMessages)
+		}
+
+		if _, err := w.React(ctx, "A/t1/m1", "👍", ReactOpts{Space: "Beta"}); err == nil || !strings.Contains(err.Error(), "conflicts") {
+			t.Fatalf("React expected conflict error, got %v", err)
+		}
+		if len(api.createdReactions) != 0 {
+			t.Fatalf("React must not call CreateReaction on conflict, got %+v", api.createdReactions)
+		}
+
+		if _, err := w.Delete(ctx, "spaces/A/messages/custom-id", DeleteOpts{Space: "Beta", Yes: true}); err == nil || !strings.Contains(err.Error(), "conflicts") {
+			t.Fatalf("Delete non-dotted expected conflict error, got %v", err)
+		}
+		if _, err := w.Delete(ctx, "spaces/../messages/custom-id", DeleteOpts{Yes: true}); err == nil {
+			t.Fatal("Delete invalid segment expected error, got nil")
 		}
 	})
 }
@@ -1029,4 +1140,78 @@ func TestWriterUnpin(t *testing.T) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
 		}
 	})
+}
+
+func TestWriterResolveMessageNameTrimsPaddedSpacesPrefixWithoutGetSpace(t *testing.T) {
+	// Empty fakeWriteAPI returns os.ErrNotExist if GetSpace is called.
+	api := &fakeWriteAPI{}
+	w := NewWriter(api, nil)
+	msgName, resolvedSpace, err := w.resolveMessageName(context.Background(), "t1.m1", "  spaces/AAAA  ")
+	if err != nil {
+		t.Fatalf("resolveMessageName error: %v", err)
+	}
+	if resolvedSpace != "spaces/AAAA" || msgName != "spaces/AAAA/messages/t1.m1" {
+		t.Fatalf("got (%q, %q), want (spaces/AAAA/messages/t1.m1, spaces/AAAA)", msgName, resolvedSpace)
+	}
+}
+
+func TestWriterSendSetsIsMeTrueOnReturnedMessage(t *testing.T) {
+	api := &fakeWriteAPI{
+		spaces: []*chatapi.Space{{Name: "spaces/A", DisplayName: "Alpha"}},
+	}
+	w := NewWriter(api, nil)
+	sm, err := w.Send(context.Background(), SendOpts{Space: "spaces/A", Text: "hello"})
+	if err != nil {
+		t.Fatalf("Send error: %v", err)
+	}
+	if !sm.Message.Sender.IsMe {
+		t.Errorf("Send returned Sender.IsMe = false, want true")
+	}
+}
+
+func TestMessageAndPinResolversRejectMalformedDottedIDs(t *testing.T) {
+	badMsgRefs := []string{
+		"spaces/A/messages/t1.m1.extra",
+		"spaces/A/messages/t1.",
+		"spaces/A/messages/.m1",
+		"spaces/A/messages/...",
+	}
+	w := NewWriter(&fakeWriteAPI{}, nil)
+	for _, ref := range badMsgRefs {
+		if got, err := resolveStrictMessageName(ref, ""); err == nil {
+			t.Errorf("resolveStrictMessageName(%q) = %q, want error", ref, got)
+		}
+		if got, _, err := w.resolveMessageName(context.Background(), ref, ""); err == nil {
+			t.Errorf("resolveMessageName(%q) = %q, want error", ref, got)
+		}
+		if got, _, err := resolveUnpinTarget(ref, ""); err == nil {
+			t.Errorf("resolveUnpinTarget(%q) = %q, want error", ref, got)
+		}
+	}
+
+	badPinRefs := []string{
+		"spaces/A/messagePins/t1.m1.extra",
+		"spaces/A/messagePins/t1.",
+		"spaces/A/messagePins/.m1",
+		"spaces/A/messagePins/...",
+	}
+	for _, ref := range badPinRefs {
+		if got, pin, err := resolveUnpinTarget(ref, ""); err == nil {
+			t.Errorf("resolveUnpinTarget(%q) = (%q, %q), want error", ref, got, pin)
+		}
+	}
+
+	// Whitespace-only --space must be rejected rather than silently ignored.
+	if _, _, err := w.resolveMessageName(context.Background(), "A/t1/m1", "   "); err == nil {
+		t.Error("resolveMessageName with whitespace-only --space succeeded, want error")
+	}
+}
+
+func TestValidateAttachmentsRejectsEmptyPath(t *testing.T) {
+	for _, p := range []string{"", "   "} {
+		err := validateAttachments([]string{p})
+		if err == nil || !strings.Contains(err.Error(), "cannot be empty") {
+			t.Fatalf("validateAttachments([%q]) = %v, want 'cannot be empty' error", p, err)
+		}
+	}
 }

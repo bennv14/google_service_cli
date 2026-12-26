@@ -26,6 +26,9 @@ space ID ("<id>"). Space display names and DM email addresses are not accepted;
 use 'gsvc chat spaces' to look up space IDs.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if limit < 0 {
+				return fmt.Errorf("invalid --limit %d: must be >= 0", limit)
+			}
 			switch group {
 			case "", "space", "thread", "flat":
 			default:
@@ -83,7 +86,7 @@ Supported message reference formats:
 		Annotations: map[string]string{annotationNoDirectory: "true"},
 		Args:        cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, err := resolvePinMessageName(args[0], space); err != nil {
+			if _, err := resolveStrictMessageName(args[0], space); err != nil {
 				return err
 			}
 			ctx := cmd.Context()

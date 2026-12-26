@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	chatapi "google.golang.org/api/chat/v1"
+	"google.golang.org/api/googleapi"
 )
 
 // titleAPI serves one threaded space whose messages the caller supplies.
@@ -507,5 +508,109 @@ func TestSpacesUnreadDoesNotFetchThreadTitles(t *testing.T) {
 	}
 	if n := api.getMessageCalls(); n != 0 {
 		t.Fatalf("GetMessage called %d times; `chat spaces` prints no thread level", n)
+	}
+}
+
+func TestResolveThreadTitlesSkipsNameHeadsWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	api := &fakeAPI{
+		t: t,
+		getMessage: func(name string) (*chatapi.Message, error) {
+			cancel()
+			return rawMsg(name, "spaces/A/threads/t1", "users/1", "", "head", "2026-07-25T09:00:00Z"), nil
+		},
+	}
+	dir := &fakeDirectory{err: context.Canceled}
+	groups := []SpaceGroup{{
+		Space: SpaceInfo{ID: "spaces/A", Name: "Alpha"},
+		Threads: []ThreadGroup{{
+			Thread:   ThreadInfo{ID: "spaces/A/threads/t1", Partial: true},
+			Messages: []MessageInfo{{ID: "A/t1/m2", Sender: Sender{Name: "Huy"}, Text: "reply"}},
+		}},
+	}}
+
+	e := NewEngine(api, dir)
+	e.resolveThreadTitles(ctx, groups)
+	if len(dir.asked) != 0 {
+		t.Fatalf("dir.Lookup should not be called after cancellation, got asked=%v", dir.asked)
+	}
+	if w := e.warnings(); len(w) != 0 {
+		t.Fatalf("warnings = %v, want none on cancellation", w)
+	}
+}
+
+func TestFetchHeadsShortCircuitsOnGlobalError(t *testing.T) {
+	rateErr := &googleapi.Error{Code: 429, Message: "Too Many Requests"}
+	refs := make([]headRef, 40)
+	for i := range refs {
+		refs[i] = headRef{group: 0, thread: i, name: fmt.Sprintf("spaces/A/messages/t%d.t%d", i, i)}
+	}
+	api := &fakeAPI{
+		t: t,
+		getMessage: func(string) (*chatapi.Message, error) {
+			return nil, rateErr
+		},
+	}
+
+	_, failures, globalErr := NewEngine(api, nullDirectory{}).fetchHeads(context.Background(), refs)
+	if !errors.Is(globalErr, rateErr) {
+		t.Fatalf("fetchHeads globalErr = %v, want %v", globalErr, rateErr)
+	}
+	if failures != 0 {
+		t.Fatalf("fetchHeads failures = %d, want 0 when short-circuiting on global error", failures)
+	}
+	if got := api.getMessageCalls(); got > maxConcurrentSpaces+1 {
+		t.Fatalf("GetMessage called %d times across 40 threads on 429; expected short-circuit", got)
+	}
+}
+
+func TestResolveThreadTitlesWarnsWithGlobalErrorWithoutMiscounting(t *testing.T) {
+	rateErr := &googleapi.Error{Code: 429, Message: "Too Many Requests"}
+	firstDone := make(chan struct{})
+	threads := make([]ThreadGroup, 40)
+	for i := range threads {
+		tid := fmt.Sprintf("t%d", i)
+		threads[i] = ThreadGroup{
+			Thread:   ThreadInfo{ID: "spaces/A/threads/" + tid, Partial: true},
+			Messages: []MessageInfo{{ID: fmt.Sprintf("A/%s/m2", tid), Sender: Sender{Name: "Huy"}, Text: "reply"}},
+		}
+	}
+	groups := []SpaceGroup{{
+		Space:   SpaceInfo{ID: "spaces/A", Name: "Alpha"},
+		Threads: threads,
+	}}
+
+	api := &fakeAPI{
+		t: t,
+		getMessage: func(name string) (*chatapi.Message, error) {
+			if name == "spaces/A/messages/t0.t0" {
+				close(firstDone)
+				return rawMsg(name, "spaces/A/threads/t0", "users/1", "Linh", "opening post", "2026-07-25T09:00:00Z"), nil
+			}
+			<-firstDone
+			return nil, rateErr
+		},
+	}
+
+	e := NewEngine(api, nullDirectory{})
+	e.resolveThreadTitles(context.Background(), groups)
+
+	if groups[0].Threads[0].Thread.Title != "opening post" {
+		t.Fatalf("already-fetched head title was not preserved: got %q", groups[0].Threads[0].Thread.Title)
+	}
+	if got := api.getMessageCalls(); got > maxConcurrentSpaces+2 {
+		t.Fatalf("GetMessage called %d times across 40 threads on 429; expected short-circuit", got)
+	}
+	warns := e.warnings()
+	if len(warns) != 1 {
+		t.Fatalf("warnings = %v, want 1 global warning", warns)
+	}
+	if !strings.Contains(warns[0], "cannot read remaining thread opening messages") || !strings.Contains(warns[0], "rate limited") {
+		t.Fatalf("warning = %q, want global rate-limit warning", warns[0])
+	}
+	if strings.Contains(warns[0], "could not read the opening message") {
+		t.Fatalf("warning = %q must not miscount short-circuited/cancelled threads", warns[0])
 	}
 }

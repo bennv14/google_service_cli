@@ -35,7 +35,7 @@ func TestParseWhen(t *testing.T) {
 
 func TestParseWhenRejectsGarbage(t *testing.T) {
 	now := time.Now()
-	for _, in := range []string{"yesterday", "3", "d3", "3w", "-2d", "2026-13-99"} {
+	for _, in := range []string{"yesterday", "3", "d3", "3w", "-2d", "2026-13-99", "0d", "0h", "0m", "200000d", "9999999999999h"} {
 		if _, err := parseWhen(in, now); err == nil {
 			t.Errorf("parseWhen(%q) should have failed", in)
 		}
@@ -78,6 +78,8 @@ func TestWindowLabel(t *testing.T) {
 		{now.Add(-23*time.Hour - 29*time.Minute), time.Time{}, "23 hours"},
 		{now.Add(-23*time.Hour - 30*time.Minute), time.Time{}, "1 day"},
 		{now.Add(-23*time.Hour - 59*time.Minute), time.Time{}, "1 day"},
+		// Future --since should not render negative minutes.
+		{now.Add(24 * time.Hour), time.Time{}, "2026-07-27 14:30 → now"},
 	}
 	for _, c := range cases {
 		if got := windowLabel(c.since, c.until, now); got != c.want {
@@ -113,5 +115,28 @@ func TestBuildMessageFilterNormalisesToUTC(t *testing.T) {
 	since := time.Date(2026, 7, 19, 7, 0, 0, 0, ict)
 	if got, want := buildMessageFilter(since, time.Time{}, ""), `create_time > "2026-07-19T00:00:00Z"`; got != want {
 		t.Errorf("filter = %q, want %q", got, want)
+	}
+}
+
+func TestBuildMessageFilterPreservesNanoseconds(t *testing.T) {
+	since := time.Date(2026, 7, 25, 9, 12, 0, 123456000, time.UTC)
+	until := time.Date(2026, 7, 25, 9, 12, 1, 500000000, time.UTC)
+	got := buildMessageFilter(since, until, "")
+	want := `create_time > "2026-07-25T09:12:00.123456Z" AND create_time < "2026-07-25T09:12:01.5Z"`
+	if got != want {
+		t.Errorf("buildMessageFilter = %q, want %q", got, want)
+	}
+}
+
+func TestWindowLabelNormalizesMixedZonesToNowLocation(t *testing.T) {
+	ict := time.FixedZone("ICT", 7*3600)
+	now := time.Date(2026, 7, 26, 14, 30, 0, 0, ict)
+	since := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC) // 2026-07-01 07:00 ICT
+	until := time.Date(2026, 7, 2, 0, 0, 0, 0, ict)      // 2026-07-02 00:00 ICT
+
+	got := windowLabel(since, until, now)
+	want := "2026-07-01 07:00 → 2026-07-02 00:00"
+	if got != want {
+		t.Fatalf("windowLabel(mixed zones) = %q, want %q", got, want)
 	}
 }

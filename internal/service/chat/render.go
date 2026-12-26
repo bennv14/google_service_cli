@@ -6,6 +6,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/bennv14/google_service_cli/internal/output"
@@ -62,11 +63,94 @@ func (o RenderOpts) paint(code, s string) string {
 }
 
 func (o RenderOpts) hyper(url, text string) string {
+	url = sanitizeURL(url)
 	if !o.Hyperlinks || url == "" {
 		return text
 	}
 	return "\x1b]8;;" + url + "\x1b\\" + text + "\x1b]8;;\x1b\\"
 }
+
+// sanitizeTerminal strips ANSI/VT escape sequences and C0/DEL/C1 control
+// characters from untrusted remote strings before printing to a terminal.
+func sanitizeTerminal(s string, keepNewlines, stripWhitespace bool) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '\x1b' {
+			i = skipEscapeSeq(s, i)
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		if r == '\n' || r == '\t' {
+			if stripWhitespace {
+				continue
+			}
+			if keepNewlines {
+				b.WriteRune(r)
+			} else {
+				b.WriteByte(' ')
+			}
+			continue
+		}
+		if unicode.IsControl(r) || isBidiControl(r) {
+			continue
+		}
+		if stripWhitespace && unicode.IsSpace(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func skipEscapeSeq(s string, i int) int {
+	i++
+	if i >= len(s) {
+		return i
+	}
+	switch s[i] {
+	case '[': // CSI sequence
+		i++
+		for i < len(s) {
+			c := s[i]
+			i++
+			if c >= 0x40 && c <= 0x7E {
+				break
+			}
+		}
+	case ']', 'P', '^', '_': // OSC / DCS / PM / APC sequence
+		i++
+		for i < len(s) {
+			if s[i] == '\x07' {
+				i++
+				break
+			}
+			if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '\\' {
+				i += 2
+				break
+			}
+			i++
+		}
+	default:
+		if s[i] >= 0x20 && s[i] <= 0x7E {
+			i++
+		}
+	}
+	return i
+}
+
+func sanitizeInline(s string) string { return sanitizeTerminal(s, false, false) }
+
+// isBidiControl reports Unicode bidirectional override/isolate format runes
+// (e.g. U+202E RLO) that can spoof filenames or terminal output layout.
+func isBidiControl(r rune) bool {
+	return r == 0x061C || r == 0x200E || r == 0x200F ||
+		(r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069)
+}
+func sanitizeBody(s string) string   { return sanitizeTerminal(s, true, false) }
+func sanitizeURL(s string) string    { return sanitizeTerminal(s, false, true) }
 
 // writeRow writes prefix + left, then pads so right ends at lineWidth. An empty
 // right side emits no padding, so lines never carry trailing spaces.
@@ -133,10 +217,10 @@ func renderSpace(w io.Writer, sg SpaceGroup, o RenderOpts) {
 	hasChildren := threaded && len(sg.Threads) > 0 || !threaded && len(msgs) > 0
 
 	if o.Group != "thread" {
-		label := "◆ " + sg.Space.Name
+		label := "◆ " + sanitizeInline(sg.Space.Name)
 		writeRow(w, "", o.linkSeg(cSpace, sg.Space.Link, label), spaceMeta(sg, threaded, o))
-		if o.ShowLinks && sg.Space.Link != "" {
-			fmt.Fprintf(w, "  %s\n", sg.Space.Link)
+		if link := sanitizeURL(sg.Space.Link); o.ShowLinks && link != "" {
+			fmt.Fprintf(w, "  %s\n", link)
 		}
 		if hasChildren {
 			fmt.Fprintln(w, "│")
@@ -162,8 +246,8 @@ func renderThread(w io.Writer, tg ThreadGroup, last bool, o RenderOpts) {
 		branch, cont = "└─▸ ", "   "
 	}
 	writeRow(w, branch, o.linkSeg(cThread, tg.Thread.Link, threadLabel(tg)), threadMeta(tg, o))
-	if o.ShowLinks && tg.Thread.Link != "" {
-		fmt.Fprintf(w, "%s%s\n", cont, tg.Thread.Link)
+	if link := sanitizeURL(tg.Thread.Link); o.ShowLinks && link != "" {
+		fmt.Fprintf(w, "%s%s\n", cont, link)
 	}
 	// Only draw the connector down to the messages when there are any;
 	// an empty thread must not leave a dangling "│".
@@ -185,7 +269,7 @@ func renderMessages(w io.Writer, msgs []MessageInfo, cont string, o RenderOpts) 
 		left := joinSegs(
 			o.seg(cDim, m.CreateTime.Format("15:04")),
 			seg{plain: "  ", out: "  "},
-			o.seg(cSender, m.Sender.Name),
+			o.seg(cSender, sanitizeInline(m.Sender.Name)),
 		)
 		var right seg
 		if m.Unread {
@@ -193,25 +277,25 @@ func renderMessages(w io.Writer, msgs []MessageInfo, cont string, o RenderOpts) 
 		}
 		writeRow(w, cont+branch, left, right)
 
-		for _, line := range wrapText(m.Text, textWidth) {
+		for _, line := range wrapText(sanitizeBody(m.Text), textWidth) {
 			fmt.Fprintf(w, "%s%s\n", body, line)
 		}
 		for _, att := range m.Attachments {
-			name := att.ContentName
+			name := strings.TrimSpace(sanitizeInline(att.ContentName))
 			if name == "" {
-				name = shortID(att.Name)
+				name = sanitizeInline(shortID(att.Name))
 			}
-			if att.ContentType != "" {
-				fmt.Fprintf(w, "%s📎 %s (%s)\n", body, name, att.ContentType)
+			if contentType := sanitizeInline(att.ContentType); contentType != "" {
+				fmt.Fprintf(w, "%s📎 %s (%s)\n", body, name, contentType)
 			} else {
 				fmt.Fprintf(w, "%s📎 %s\n", body, name)
 			}
-			if o.ShowLinks && att.DownloadURI != "" {
-				fmt.Fprintf(w, "%s   %s\n", body, att.DownloadURI)
+			if dlURI := sanitizeURL(att.DownloadURI); o.ShowLinks && dlURI != "" {
+				fmt.Fprintf(w, "%s   %s\n", body, dlURI)
 			}
 		}
-		if o.ShowLinks && m.Link != "" {
-			fmt.Fprintf(w, "%s%s\n", body, m.Link)
+		if link := sanitizeURL(m.Link); o.ShowLinks && link != "" {
+			fmt.Fprintf(w, "%s%s\n", body, link)
 		}
 	}
 }
@@ -243,10 +327,13 @@ func renderFlat(w io.Writer, r Result) {
 		fmt.Fprintf(w, "%s%s  %s/%s  %s: %s\n",
 			mark,
 			r.Opts.paint(cDim, rw.msg.CreateTime.Format("2006-01-02 15:04")),
-			rw.space, rw.thread,
-			r.Opts.paint(cSender, rw.msg.Sender.Name),
-			oneLine(rw.msg.Text),
+			sanitizeInline(rw.space), sanitizeInline(rw.thread),
+			r.Opts.paint(cSender, sanitizeInline(rw.msg.Sender.Name)),
+			oneLine(sanitizeInline(rw.msg.Text)),
 		)
+		if link := sanitizeURL(rw.msg.Link); r.Opts.ShowLinks && link != "" {
+			fmt.Fprintf(w, "  %s\n", link)
+		}
 	}
 }
 
@@ -277,7 +364,7 @@ func threadLabel(tg ThreadGroup) string {
 		return orShortID(withSender(tg.Thread.HeadSender, tg.Thread.Title), tg.Thread.ID)
 	}
 	if len(tg.Messages) == 0 {
-		return shortID(tg.Thread.ID)
+		return sanitizeInline(shortID(tg.Thread.ID))
 	}
 	head := tg.Messages[0]
 	return orShortID(withSender(head.Sender.Name, head.Text), tg.Thread.ID)
@@ -289,10 +376,12 @@ func threadLabel(tg ThreadGroup) string {
 // separator or an empty pair of quotes. With both missing the result is empty
 // and the caller falls back to the ID.
 func withSender(sender, text string) string {
+	sender = oneLine(sanitizeInline(sender))
+	text = oneLine(sanitizeInline(text))
 	if text == "" {
 		return sender
 	}
-	quoted := `"` + excerpt(oneLine(text), excerptWidth) + `"`
+	quoted := `"` + excerpt(text, excerptWidth) + `"`
 	if sender == "" {
 		return quoted
 	}
@@ -302,7 +391,7 @@ func withSender(sender, text string) string {
 // orShortID keeps a thread header from rendering as nothing at all.
 func orShortID(label, threadID string) string {
 	if label == "" {
-		return shortID(threadID)
+		return sanitizeInline(shortID(threadID))
 	}
 	return label
 }
@@ -369,7 +458,10 @@ func (sl SpaceList) Text(w io.Writer) error {
 				sl.Opts.seg(cUnread, fmt.Sprintf("%d unread", s.UnreadCount)),
 			)
 		}
-		writeRow(bw, "", sl.Opts.linkSeg(cSpace, s.Link, "◆ "+s.Name), right)
+		writeRow(bw, "", sl.Opts.linkSeg(cSpace, s.Link, "◆ "+sanitizeInline(s.Name)), right)
+		if link := sanitizeURL(s.Link); sl.Opts.ShowLinks && link != "" {
+			fmt.Fprintf(bw, "  %s\n", link)
+		}
 	}
 	return bw.Flush()
 }
@@ -384,7 +476,7 @@ func spaceTypeLabel(t string) string {
 	case "GROUP_CHAT":
 		return "group"
 	default:
-		return strings.ToLower(t)
+		return strings.ToLower(sanitizeInline(t))
 	}
 }
 
@@ -397,26 +489,26 @@ func (sm SingleMessage) Text(w io.Writer) error {
 
 // Text renders a message deletion confirmation.
 func (dr DeleteResult) Text(w io.Writer) error {
-	_, err := fmt.Fprintf(w, "Deleted message %s\n", dr.ID)
+	_, err := fmt.Fprintf(w, "Deleted message %s\n", sanitizeInline(dr.ID))
 	return err
 }
 
 // Text renders an emoji reaction add/remove confirmation.
 func (rr ReactionResult) Text(w io.Writer) error {
 	if rr.Action == "removed" {
-		_, err := fmt.Fprintf(w, "Removed %s reaction from %s\n", rr.Emoji, rr.MessageID)
+		_, err := fmt.Fprintf(w, "Removed %s reaction from %s\n", sanitizeInline(rr.Emoji), sanitizeInline(rr.MessageID))
 		return err
 	}
-	_, err := fmt.Fprintf(w, "Added %s reaction to %s\n", rr.Emoji, rr.MessageID)
+	_, err := fmt.Fprintf(w, "Added %s reaction to %s\n", sanitizeInline(rr.Emoji), sanitizeInline(rr.MessageID))
 	return err
 }
 
 // Text renders a message pin/unpin confirmation.
 func (pr PinResult) Text(w io.Writer) error {
 	if pr.Action == "unpinned" {
-		_, err := fmt.Fprintf(w, "Unpinned message %s\n", pr.MessageID)
+		_, err := fmt.Fprintf(w, "Unpinned message %s\n", sanitizeInline(pr.MessageID))
 		return err
 	}
-	_, err := fmt.Fprintf(w, "Pinned message %s\n", pr.MessageID)
+	_, err := fmt.Fprintf(w, "Pinned message %s\n", sanitizeInline(pr.MessageID))
 	return err
 }

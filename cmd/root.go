@@ -100,6 +100,9 @@ various Google services (Drive, Chat, Sheets, Docs, ...).`,
 // Missing/unauthenticated config is tolerated: NewClient returns a helpful
 // error only when a command actually needs API access.
 func populateDeps(deps *service.Deps, profileFlag, outputFlag string, outputExplicit bool, out io.Writer) error {
+	if err := output.ValidateFormat(outputFlag); err != nil {
+		return err
+	}
 	dir, err := config.DefaultDir()
 	if err != nil {
 		return err

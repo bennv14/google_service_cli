@@ -354,3 +354,88 @@ func TestPinResultViews(t *testing.T) {
 		t.Fatalf("unpinned Rows = %v", uRows)
 	}
 }
+
+func TestTableViewRowsSanitizeTerminalControls(t *testing.T) {
+	tm := time.Date(2026, 7, 25, 9, 12, 0, 0, time.UTC)
+
+	assertCleanRows := func(t *testing.T, name string, rows [][]string) {
+		t.Helper()
+		for ri, row := range rows {
+			for ci, cell := range row {
+				if strings.ContainsAny(cell, "\x1b\x07\x08\r\n\t\x00") {
+					t.Errorf("%s rows[%d][%d] contains control/tab/newline chars: %q", name, ri, ci, cell)
+				}
+				if strings.Contains(cell, "52;c;") {
+					t.Errorf("%s rows[%d][%d] leaked OSC payload: %q", name, ri, ci, cell)
+				}
+			}
+		}
+	}
+
+	res := Result{
+		Spaces: []SpaceGroup{{
+			Space: SpaceInfo{Name: "Alpha\x1b[31m\tBad\nName"},
+			Threads: []ThreadGroup{{
+				Thread: ThreadInfo{ID: "spaces/A/threads/t1\x1b]52;c;YWJj\x07"},
+				Messages: []MessageInfo{{
+					CreateTime: tm,
+					Sender:     Sender{Name: "Bob\t\x1b[31mEvil\x1b[0m"},
+					Text:       "hello \x1b]52;c;YWJj\x07 \x1b[31mred\x1b[0m\rspoof",
+				}},
+			}},
+		}},
+	}
+	resRows := res.Rows()
+	assertCleanRows(t, "Result", resRows)
+	if resRows[0][1] != "Alpha Bad Name" {
+		t.Errorf("Result space cell = %q, want %q", resRows[0][1], "Alpha Bad Name")
+	}
+	if resRows[0][3] != "Bob Evil" {
+		t.Errorf("Result sender cell = %q, want %q", resRows[0][3], "Bob Evil")
+	}
+	if resRows[0][4] != "hello redspoof" {
+		t.Errorf("Result text cell = %q, want %q", resRows[0][4], "hello redspoof")
+	}
+
+	sl := SpaceList{
+		Spaces: []SpaceInfo{{
+			ID:        "spaces/A\x1b[31m",
+			Name:      "Eng\t\x1b]52;c;YWJj\x07Team",
+			Type:      "SPACE\x07",
+			Threading: "THREADED\n",
+			Link:      "https://chat.google.com/u/0/app/chat/A\x1b\\\x1b]52;c;YWJj\x07\t",
+		}},
+	}
+	slRows := sl.Rows()
+	assertCleanRows(t, "SpaceList", slRows)
+	if slRows[0][5] != "https://chat.google.com/u/0/app/chat/A" {
+		t.Errorf("SpaceList link cell = %q, want clean URL", slRows[0][5])
+	}
+
+	sm := SingleMessage{
+		Message: MessageInfo{
+			ID:         "A/t1/m1\x1b[31m",
+			CreateTime: tm,
+			Sender:     Sender{Name: "Alice\t\x1b[31m"},
+			Text:       "body\x1b]52;c;YWJj\x07",
+			Attachments: []AttachmentInfo{
+				{ContentName: "report\t\x1b[31m.pdf"},
+				{Name: "spaces/A/messages/m/attachments/att\x07"},
+			},
+		},
+	}
+	smRows := sm.Rows()
+	assertCleanRows(t, "SingleMessage", smRows)
+	if smRows[0][4] != "report .pdf, att" {
+		t.Errorf("SingleMessage attachments cell = %q, want %q", smRows[0][4], "report .pdf, att")
+	}
+
+	dr := DeleteResult{ID: "A/t1/m1\x1b[31m\t", Deleted: true}
+	assertCleanRows(t, "DeleteResult", dr.Rows())
+
+	rr := ReactionResult{Action: "added\x07", Emoji: "👍\x1b[31m", MessageID: "A/t1/m1\n"}
+	assertCleanRows(t, "ReactionResult", rr.Rows())
+
+	pr := PinResult{Action: "pinned\x07", MessageID: "A/t1/m1\x1b[31m"}
+	assertCleanRows(t, "PinResult", pr.Rows())
+}

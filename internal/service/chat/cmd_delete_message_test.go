@@ -23,9 +23,15 @@ func TestChatDeleteCLITTYAndNonTTY(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	t.Run("non-TTY without --yes fails fast", func(t *testing.T) {
+	t.Run("non-TTY without --yes fails fast before NewClient", func(t *testing.T) {
 		var out, errBuf bytes.Buffer
-		cmd := New().Command(testDeps(t, srv, "text", false, &out))
+		deps := testDeps(t, srv, "text", false, &out)
+		deps.NewClient = func(context.Context, ...string) (*http.Client, error) {
+			t.Fatal("NewClient must not be called when non-TTY delete lacks --yes")
+			return nil, nil
+		}
+		cmd := New().Command(deps)
+		cmd.SilenceUsage = true
 		cmd.SetOut(&out)
 		cmd.SetErr(&errBuf)
 		cmd.SetIn(strings.NewReader("y\n"))

@@ -354,3 +354,86 @@ func TestMessageInfoExtractsAttachments(t *testing.T) {
 		t.Errorf("unexpected att2: %+v", att2)
 	}
 }
+
+func TestResolveNamesDoesNotOverwriteFallbackWithEmptyName(t *testing.T) {
+	dir := &fakeDirectory{
+		people: map[string]Person{
+			"users/1": {Name: "", Email: "alice@example.com"},
+		},
+	}
+	scans := []spaceScan{{
+		space: &chatapi.Space{Name: "spaces/A"},
+		msgs: []MessageInfo{{
+			ID:     "A/t1/m1",
+			Sender: Sender{ID: "users/1", Name: "users/1"},
+		}},
+	}}
+	NewEngine(&fakeAPI{t: t}, dir).resolveNames(context.Background(), scans)
+	if scans[0].msgs[0].Sender.Name != "users/1" {
+		t.Fatalf("Sender.Name = %q, want fallback users/1 preserved", scans[0].msgs[0].Sender.Name)
+	}
+	if scans[0].msgs[0].Sender.Email != "alice@example.com" {
+		t.Fatalf("Sender.Email = %q, want alice@example.com", scans[0].msgs[0].Sender.Email)
+	}
+}
+
+func TestApplyLimitAndApplyThreadLimitKeyByIndexNotStringID(t *testing.T) {
+	t1 := fixedTime(t, "2026-07-25T09:00:00Z")
+	t2 := fixedTime(t, "2026-07-25T10:00:00Z")
+	scans := []spaceScan{{
+		space: &chatapi.Space{Name: "spaces/A"},
+		msgs: []MessageInfo{
+			{ID: "", CreateTime: t1, Text: "older"},
+			{ID: "", CreateTime: t2, Text: "newer"},
+		},
+	}}
+	limited := applyLimit(scans, 1)
+	if len(limited[0].msgs) != 1 || limited[0].msgs[0].Text != "newer" {
+		t.Fatalf("applyLimit with duplicate empty IDs kept %+v, want only newest 1", limited[0].msgs)
+	}
+
+	groups := []SpaceGroup{
+		{
+			Space: SpaceInfo{ID: "spaces/A"},
+			Threads: []ThreadGroup{
+				{Thread: ThreadInfo{ID: "", LastActivity: t1}},
+			},
+		},
+		{
+			Space: SpaceInfo{ID: "spaces/B"},
+			Threads: []ThreadGroup{
+				{Thread: ThreadInfo{ID: "", LastActivity: t2}},
+			},
+		},
+	}
+	tLimited := applyThreadLimit(groups, 1)
+	if len(tLimited) != 1 || tLimited[0].Space.ID != "spaces/B" {
+		t.Fatalf("applyThreadLimit with duplicate empty IDs kept %+v, want only spaces/B", tLimited)
+	}
+}
+
+func TestResolveNamesSkipsBotSenders(t *testing.T) {
+	dir := &fakeDirectory{
+		people: map[string]Person{
+			"users/1": {Name: "Linh Tran"},
+		},
+	}
+	scans := []spaceScan{{
+		space: &chatapi.Space{Name: "spaces/A"},
+		msgs: []MessageInfo{
+			{ID: "A/t1/m1", Sender: Sender{ID: "users/1", Name: "users/1", Type: "HUMAN"}},
+			{ID: "A/t1/m2", Sender: Sender{ID: "users/app", Name: "CI Bot", Type: "BOT"}},
+			{ID: "A/t1/m3", Sender: Sender{ID: "users/999", Name: "Alert Bot", Type: "BOT"}},
+		},
+	}}
+	NewEngine(&fakeAPI{t: t}, dir).resolveNames(context.Background(), scans)
+	if len(dir.asked) != 1 || dir.asked[0] != "users/1" {
+		t.Fatalf("dir.asked = %v, want only [users/1] (BOT senders must be skipped)", dir.asked)
+	}
+}
+
+func TestMessageInfoHandlesNilMessage(t *testing.T) {
+	if _, ok := messageInfo(nil, time.Time{}, false, ""); ok {
+		t.Fatal("messageInfo(nil) = true, want false")
+	}
+}

@@ -158,6 +158,61 @@ func TestQualifyMessage(t *testing.T) {
 			want: "spaces/AAAA9GOspFY/messages/t-uT1uhCWAg.emH4eHFJkeY",
 		},
 		{
+			name: "chat.google.com web dm URL",
+			ref:  "https://chat.google.com/dm/AAAA9GOspFY/t-uT1uhCWAg/emH4eHFJkeY",
+			want: "spaces/AAAA9GOspFY/messages/t-uT1uhCWAg.emH4eHFJkeY",
+		},
+		{
+			name: "chat.google.com web u/1 dm URL",
+			ref:  "https://chat.google.com/u/1/dm/AAAA9GOspFY/t-uT1uhCWAg/emH4eHFJkeY",
+			want: "spaces/AAAA9GOspFY/messages/t-uT1uhCWAg.emH4eHFJkeY",
+		},
+		{
+			name:      "URL with percent-encoded slash in space segment rejected",
+			ref:       "https://chat.google.com/room/A%2FB/t1/m1",
+			wantError: true,
+		},
+		{
+			name:      "URL with percent-encoded slash in thread segment rejected",
+			ref:       "https://chat.google.com/room/A/t1%2Ft2/m1",
+			wantError: true,
+		},
+		{
+			name:      "URL with percent-encoded traversal in message segment rejected",
+			ref:       "https://chat.google.com/room/A/t1/m1%2F..",
+			wantError: true,
+		},
+		{
+			name:      "URL with extra trailing segment rejected",
+			ref:       "https://chat.google.com/room/A/t1/m1/extra",
+			wantError: true,
+		},
+		{
+			name:      "URL with non-Chat host rejected",
+			ref:       "https://evil.example/room/A/t1/m1",
+			wantError: true,
+		},
+		{
+			name:      "URL with http scheme rejected",
+			ref:       "http://chat.google.com/room/A/t1/m1",
+			wantError: true,
+		},
+		{
+			name:      "URL with arbitrary prefix rejected",
+			ref:       "https://chat.google.com/foo/room/A/t1/m1",
+			wantError: true,
+		},
+		{
+			name:      "URL with non-numeric account index rejected",
+			ref:       "https://chat.google.com/u/abc/room/A/t1/m1",
+			wantError: true,
+		},
+		{
+			name:      "URL with empty path segment rejected",
+			ref:       "https://chat.google.com/room//t1/m1",
+			wantError: true,
+		},
+		{
 			name: "canonical resource name",
 			ref:  "spaces/AAAA9GOspFY/messages/t-uT1uhCWAg.emH4eHFJkeY",
 			want: "spaces/AAAA9GOspFY/messages/t-uT1uhCWAg.emH4eHFJkeY",
@@ -173,6 +228,67 @@ func TestQualifyMessage(t *testing.T) {
 			ref:   "t-uT1uhCWAg/emH4eHFJkeY",
 			space: "spaces/AAAA9GOspFY",
 			want:  "spaces/AAAA9GOspFY/messages/t-uT1uhCWAg.emH4eHFJkeY",
+		},
+		{
+			name:  "3-segment ID with matching bare space flag",
+			ref:   "AAAA9GOspFY/t-uT1uhCWAg/emH4eHFJkeY",
+			space: "AAAA9GOspFY",
+			want:  "spaces/AAAA9GOspFY/messages/t-uT1uhCWAg.emH4eHFJkeY",
+		},
+		{
+			name:      "3-segment ID with conflicting space flag",
+			ref:       "AAAA9GOspFY/t-uT1uhCWAg/emH4eHFJkeY",
+			space:     "BBBB1234xyz",
+			wantError: true,
+		},
+		{
+			name:      "canonical name with conflicting space flag",
+			ref:       "spaces/AAAA9GOspFY/messages/t-uT1uhCWAg.emH4eHFJkeY",
+			space:     "spaces/BBBB1234xyz",
+			wantError: true,
+		},
+		{
+			name:      "URL with conflicting space flag",
+			ref:       "https://chat.google.com/room/AAAA9GOspFY/t-uT1uhCWAg/emH4eHFJkeY",
+			space:     "BBBB1234xyz",
+			wantError: true,
+		},
+		{
+			name:      "short ref mixing slash and dot rejected",
+			ref:       "t1/m1.extra",
+			space:     "AAAA9GOspFY",
+			wantError: true,
+		},
+		{
+			name:      "3-segment ID with extra dot in mid rejected",
+			ref:       "AAAA9GOspFY/t1/m1.extra",
+			wantError: true,
+		},
+		{
+			name:      "URL with extra dot in mid rejected",
+			ref:       "https://chat.google.com/room/AAAA9GOspFY/t1/m1.extra",
+			wantError: true,
+		},
+		{
+			name:      "canonical name with extra dot in mid rejected",
+			ref:       "spaces/AAAA9GOspFY/messages/t1.m1.extra",
+			wantError: true,
+		},
+		{
+			name:      "path traversal segment in 3-segment ID rejected",
+			ref:       "../t1/m1",
+			wantError: true,
+		},
+		{
+			name:      "query delimiter in 3-segment ID rejected",
+			ref:       "AAAA9GOspFY/t1?x=1/m1",
+			wantError: true,
+		},
+		{
+			name:      "invalid space flag with short ID rejected",
+			ref:       "t1.m1",
+			space:     "../evil",
+			wantError: true,
 		},
 		{
 			name:      "short ID without space flag",
@@ -326,4 +442,133 @@ func TestPinResourceNameHelpers(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestResolveThreadRef(t *testing.T) {
+	cases := []struct {
+		name          string
+		ref           string
+		resolvedSpace string
+		wantSpace     string
+		wantThread    string
+		wantError     bool
+	}{
+		{
+			name:       "room thread URL",
+			ref:        "https://chat.google.com/room/A/t1",
+			wantSpace:  "spaces/A",
+			wantThread: "spaces/A/threads/t1",
+		},
+		{
+			name:       "room message URL extracts thread",
+			ref:        "https://chat.google.com/room/A/t1/m1",
+			wantSpace:  "spaces/A",
+			wantThread: "spaces/A/threads/t1",
+		},
+		{
+			name:       "u/0 room URL",
+			ref:        "https://chat.google.com/u/0/room/A/t1",
+			wantSpace:  "spaces/A",
+			wantThread: "spaces/A/threads/t1",
+		},
+		{
+			name:       "dm thread URL",
+			ref:        "https://chat.google.com/dm/A/t1",
+			wantSpace:  "spaces/A",
+			wantThread: "spaces/A/threads/t1",
+		},
+		{
+			name:       "u/2 dm message URL",
+			ref:        "https://chat.google.com/u/2/dm/A/t1/m1",
+			wantSpace:  "spaces/A",
+			wantThread: "spaces/A/threads/t1",
+		},
+		{
+			name:      "URL with percent-encoded slash in space rejected",
+			ref:       "https://chat.google.com/room/A%2FB/t1",
+			wantError: true,
+		},
+		{
+			name:      "URL with percent-encoded traversal in thread rejected",
+			ref:       "https://chat.google.com/room/A/t1%2F..",
+			wantError: true,
+		},
+		{
+			name:      "URL with extra trailing segment rejected",
+			ref:       "https://chat.google.com/room/A/t1/m1/extra",
+			wantError: true,
+		},
+		{
+			name:      "URL with invalid message segment rejected",
+			ref:       "https://chat.google.com/room/A/t1/m1.extra",
+			wantError: true,
+		},
+		{
+			name:      "URL with non-Chat host rejected",
+			ref:       "https://evil.example/room/A/t1",
+			wantError: true,
+		},
+		{
+			name:      "URL with http scheme rejected",
+			ref:       "http://chat.google.com/room/A/t1",
+			wantError: true,
+		},
+		{
+			name:      "URL with arbitrary prefix rejected",
+			ref:       "https://chat.google.com/foo/room/A/t1",
+			wantError: true,
+		},
+		{
+			name:      "URL with dotted thread ID rejected",
+			ref:       "https://chat.google.com/room/A/t1.bad",
+			wantError: true,
+		},
+		{
+			name:      "resource name with dotted thread ID rejected",
+			ref:       "spaces/A/threads/t1.bad",
+			wantError: true,
+		},
+		{
+			name:          "short dotted thread ID rejected",
+			ref:           "t1.bad",
+			resolvedSpace: "spaces/A",
+			wantError:     true,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			gotSpace, gotThread, err := resolveThreadRef(c.ref, c.resolvedSpace)
+			if c.wantError {
+				if err == nil {
+					t.Fatalf("resolveThreadRef(%q, %q) = (%q, %q), want error", c.ref, c.resolvedSpace, gotSpace, gotThread)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveThreadRef(%q, %q) error: %v", c.ref, c.resolvedSpace, err)
+			}
+			if gotSpace != c.wantSpace || gotThread != c.wantThread {
+				t.Errorf("resolveThreadRef(%q, %q) = (%q, %q), want (%q, %q)", c.ref, c.resolvedSpace, gotSpace, gotThread, c.wantSpace, c.wantThread)
+			}
+		})
+	}
+}
+
+func TestSpaceLinkRejectsNonNumericAccountIndex(t *testing.T) {
+	cases := []struct {
+		idx  string
+		want string
+	}{
+		{"", "https://chat.google.com/u/0/app/chat/AAAA"},
+		{"2", "https://chat.google.com/u/2/app/chat/AAAA"},
+		{"0/../evil", "https://chat.google.com/u/0/app/chat/AAAA"},
+		{"abc", "https://chat.google.com/u/0/app/chat/AAAA"},
+		{" 1 ", "https://chat.google.com/u/0/app/chat/AAAA"},
+	}
+	for _, c := range cases {
+		if got := spaceLink("spaces/AAAA", "", c.idx); got != c.want {
+			t.Errorf("spaceLink(accountIndex=%q) = %q, want %q", c.idx, got, c.want)
+		}
+	}
 }

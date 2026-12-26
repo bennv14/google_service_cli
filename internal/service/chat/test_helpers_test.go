@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -37,14 +38,16 @@ func (f *fakeAPI) ListSpaces(context.Context) ([]*chatapi.Space, error) {
 
 func (f *fakeAPI) GetSpace(_ context.Context, name string) (*chatapi.Space, error) {
 	if f.getSpace == nil {
-		f.t.Fatalf("unexpected GetSpace(%q)", name)
+		f.t.Errorf("unexpected GetSpace(%q)", name)
+		return nil, fmt.Errorf("unexpected GetSpace(%q)", name)
 	}
 	return f.getSpace(name)
 }
 
 func (f *fakeAPI) FindDirectMessage(_ context.Context, userRef string) (*chatapi.Space, error) {
 	if f.findDM == nil {
-		f.t.Fatalf("unexpected FindDirectMessage(%q)", userRef)
+		f.t.Errorf("unexpected FindDirectMessage(%q)", userRef)
+		return nil, fmt.Errorf("unexpected FindDirectMessage(%q)", userRef)
 	}
 	return f.findDM(userRef)
 }
@@ -56,7 +59,8 @@ func (f *fakeAPI) FindDirectMessage(_ context.Context, userRef string) (*chatapi
 func (f *fakeAPI) ListMessages(_ context.Context, parent string, o ListOpts) ([]*chatapi.Message, error) {
 	f.msgFilters.Store(parent, o.Filter)
 	if f.messages == nil {
-		f.t.Fatalf("unexpected ListMessages(%q)", parent)
+		f.t.Errorf("unexpected ListMessages(%q)", parent)
+		return nil, fmt.Errorf("unexpected ListMessages(%q)", parent)
 	}
 	all, err := f.messages(parent, o)
 	if err != nil {
@@ -77,14 +81,16 @@ func (f *fakeAPI) ListMessages(_ context.Context, parent string, o ListOpts) ([]
 
 func (f *fakeAPI) ListMessagePins(_ context.Context, parent string) ([]*chatapi.MessagePin, error) {
 	if f.listPins == nil {
-		f.t.Fatalf("unexpected ListMessagePins(%q)", parent)
+		f.t.Errorf("unexpected ListMessagePins(%q)", parent)
+		return nil, fmt.Errorf("unexpected ListMessagePins(%q)", parent)
 	}
 	return f.listPins(parent)
 }
 
 func (f *fakeAPI) LatestMessages(_ context.Context, parent string, n int) ([]*chatapi.Message, error) {
 	if f.latest == nil {
-		f.t.Fatalf("unexpected LatestMessages(%q)", parent)
+		f.t.Errorf("unexpected LatestMessages(%q)", parent)
+		return nil, fmt.Errorf("unexpected LatestMessages(%q)", parent)
 	}
 	return f.latest(parent, n)
 }

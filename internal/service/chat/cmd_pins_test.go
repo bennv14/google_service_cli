@@ -418,6 +418,7 @@ func TestChatPinAndUnpinCLI(t *testing.T) {
 
 	t.Run("pin and unpin fail fast locally on invalid space or conflict before NewClient", func(t *testing.T) {
 		for _, args := range [][]string{
+			{"pins", "A", "--limit", "-1"},
 			{"pin", "t1.m1", "--space", "Backend Team"},
 			{"pin", "A/t1/m1", "--space", "B"},
 			{"unpin", "spaces/A/messagePins/t1.m1", "--space", "B"},

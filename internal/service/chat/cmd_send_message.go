@@ -1,6 +1,9 @@
 package chat
 
 import (
+	"errors"
+	"strings"
+
 	"github.com/spf13/cobra"
 
 	"github.com/bennv14/google_service_cli/internal/gerr"
@@ -31,6 +34,20 @@ Text is sent verbatim so native Google Chat formatting (*bold*, _italic_,
 			body, err := resolveTextInput(cmd, cmd.Flags().Changed("text"), text, args)
 			if err != nil {
 				return err
+			}
+			if err := validateAttachments(attachments); err != nil {
+				return err
+			}
+			if strings.TrimSpace(body) == "" && len(attachments) == 0 {
+				return errors.New("message text cannot be empty (pass text, pipe stdin, or attach a file with --attach)")
+			}
+			if strings.TrimSpace(space) == "" && strings.TrimSpace(thread) == "" && strings.TrimSpace(replyTo) == "" {
+				return errors.New("target required: pass --space, --thread, or --reply-to")
+			}
+			if strings.TrimSpace(space) == "" && strings.TrimSpace(replyTo) == "" && strings.TrimSpace(thread) != "" {
+				if _, _, err := resolveThreadRef(thread, ""); err != nil {
+					return err
+				}
 			}
 
 			w, err := newChatWriter(ctx, d, true, refreshNames)
