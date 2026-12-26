@@ -93,7 +93,7 @@ func sanitizeTerminal(s string, keepNewlines, stripWhitespace bool) string {
 			}
 			continue
 		}
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || isBidiControl(r) {
 			continue
 		}
 		if stripWhitespace && unicode.IsSpace(r) {
@@ -141,6 +141,14 @@ func skipEscapeSeq(s string, i int) int {
 }
 
 func sanitizeInline(s string) string { return sanitizeTerminal(s, false, false) }
+
+// isBidiControl reports Unicode bidirectional override/isolate format runes
+// (e.g. U+202E RLO) that can spoof filenames or terminal output layout.
+func isBidiControl(r rune) bool {
+	return r == 0x061C || r == 0x200E || r == 0x200F ||
+		(r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069)
+}
 func sanitizeBody(s string) string   { return sanitizeTerminal(s, true, false) }
 func sanitizeURL(s string) string    { return sanitizeTerminal(s, false, true) }
 
@@ -273,7 +281,7 @@ func renderMessages(w io.Writer, msgs []MessageInfo, cont string, o RenderOpts) 
 			fmt.Fprintf(w, "%s%s\n", body, line)
 		}
 		for _, att := range m.Attachments {
-			name := sanitizeInline(att.ContentName)
+			name := strings.TrimSpace(sanitizeInline(att.ContentName))
 			if name == "" {
 				name = sanitizeInline(shortID(att.Name))
 			}
@@ -356,7 +364,7 @@ func threadLabel(tg ThreadGroup) string {
 		return orShortID(withSender(tg.Thread.HeadSender, tg.Thread.Title), tg.Thread.ID)
 	}
 	if len(tg.Messages) == 0 {
-		return shortID(tg.Thread.ID)
+		return sanitizeInline(shortID(tg.Thread.ID))
 	}
 	head := tg.Messages[0]
 	return orShortID(withSender(head.Sender.Name, head.Text), tg.Thread.ID)
@@ -368,12 +376,12 @@ func threadLabel(tg ThreadGroup) string {
 // separator or an empty pair of quotes. With both missing the result is empty
 // and the caller falls back to the ID.
 func withSender(sender, text string) string {
-	sender = sanitizeInline(sender)
-	text = sanitizeInline(text)
+	sender = oneLine(sanitizeInline(sender))
+	text = oneLine(sanitizeInline(text))
 	if text == "" {
 		return sender
 	}
-	quoted := `"` + excerpt(oneLine(text), excerptWidth) + `"`
+	quoted := `"` + excerpt(text, excerptWidth) + `"`
 	if sender == "" {
 		return quoted
 	}
@@ -468,7 +476,7 @@ func spaceTypeLabel(t string) string {
 	case "GROUP_CHAT":
 		return "group"
 	default:
-		return strings.ToLower(t)
+		return strings.ToLower(sanitizeInline(t))
 	}
 }
 

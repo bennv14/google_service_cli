@@ -167,4 +167,30 @@ func TestChatSendCLIFlagsStdinJSONAndStderrSeparation(t *testing.T) {
 			t.Fatalf("expected 2 people lookups after --refresh-names, got %d", peopleLookups-before)
 		}
 	})
+
+	t.Run("local validation fails fast before NewClient", func(t *testing.T) {
+		missingFile := filepath.Join(t.TempDir(), "does-not-exist.txt")
+		for _, args := range [][]string{
+			{"send", "--space", "spaces/A"},
+			{"send", "hello"},
+			{"send", "--thread", "t1", "hello"},
+			{"send", "--space", "spaces/A", "--attach", missingFile},
+		} {
+			var out bytes.Buffer
+			deps := testDeps(t, srv, "text", false, &out)
+			deps.NewClient = func(context.Context, ...string) (*http.Client, error) {
+				t.Fatalf("NewClient must not be called for invalid send args %v", args)
+				return nil, nil
+			}
+			cmd := New().Command(deps)
+			cmd.SilenceUsage = true
+			cmd.SetOut(&out)
+			cmd.SetErr(new(bytes.Buffer))
+			cmd.SetIn(strings.NewReader(""))
+			cmd.SetArgs(args)
+			if err := cmd.ExecuteContext(context.Background()); err == nil {
+				t.Errorf("%v succeeded, want validation error", args)
+			}
+		}
+	})
 }

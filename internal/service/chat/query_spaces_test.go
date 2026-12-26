@@ -3,12 +3,15 @@ package chat
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	chatapi "google.golang.org/api/chat/v1"
+	"google.golang.org/api/googleapi"
 )
 
 func TestMatchesSpaceType(t *testing.T) {
@@ -27,6 +30,9 @@ func TestMatchesSpaceType(t *testing.T) {
 	}
 	if !matchesSpaceType(&chatapi.Space{SpaceType: "SPACE"}, []string{"space"}) {
 		t.Error("space should match SPACE")
+	}
+	if matchesSpaceType(&chatapi.Space{SpaceType: ""}, []string{"dms"}) {
+		t.Error("unknown --type must never match a space with empty SpaceType")
 	}
 }
 
@@ -376,5 +382,263 @@ func TestSpaceNameIgnoresUnresolvedUserIDs(t *testing.T) {
 	got := spaceName(sc, dir)
 	if got != "Alice Smith" {
 		t.Fatalf("spaceName() = %q, want %q", got, "Alice Smith")
+	}
+}
+
+func TestResolveSpaceAmbiguityErrorSanitizesDisplayName(t *testing.T) {
+	api := &fakeAPI{
+		t: t,
+		spaces: []*chatapi.Space{
+			{Name: "spaces/A", DisplayName: "Eng \x1b]52;c;YWJj\x07 One"},
+			{Name: "spaces/B", DisplayName: "Eng \x1b[31m Two"},
+		},
+	}
+	_, err := resolveSpace(context.Background(), api, "Eng")
+	if err == nil {
+		t.Fatal("expected ambiguity error")
+	}
+	if strings.ContainsAny(err.Error(), "\x1b\x07") || strings.Contains(err.Error(), "52;c;") {
+		t.Fatalf("ambiguity error leaked escape sequence: %q", err.Error())
+	}
+}
+
+func TestResolveSpaceRejectsMalformedSpaceAndEmailRefs(t *testing.T) {
+	api := &fakeAPI{
+		t: t,
+		getSpace: func(name string) (*chatapi.Space, error) {
+			t.Fatalf("unexpected GetSpace(%q) for invalid ref", name)
+			return nil, nil
+		},
+		findDM: func(userRef string) (*chatapi.Space, error) {
+			t.Fatalf("unexpected FindDirectMessage(%q) for invalid ref", userRef)
+			return nil, nil
+		},
+	}
+
+	invalidRefs := []string{
+		"",
+		"   ",
+		"spaces/",
+		"spaces/../other",
+		"spaces/A/extra",
+		"spaces/A?foo=1",
+		"spaces/A#frag",
+		"a/b@example.com",
+		"a?x=1@example.com",
+		"a#frag@example.com",
+		"a%2fb@example.com",
+		"a b@example.com",
+		"@example.com",
+		"alice@",
+		"alice@example.com\x07",
+	}
+	for _, ref := range invalidRefs {
+		if _, err := resolveSpace(context.Background(), api, ref); err == nil {
+			t.Errorf("resolveSpace(%q) succeeded, want validation error", ref)
+		}
+	}
+}
+
+func TestResolveSpaceTrimsWhitespace(t *testing.T) {
+	var gotSpace, gotUser string
+	api := &fakeAPI{
+		t: t,
+		getSpace: func(name string) (*chatapi.Space, error) {
+			gotSpace = name
+			return &chatapi.Space{Name: name}, nil
+		},
+		findDM: func(userRef string) (*chatapi.Space, error) {
+			gotUser = userRef
+			return &chatapi.Space{Name: "spaces/DM1"}, nil
+		},
+	}
+
+	if _, err := resolveSpace(context.Background(), api, "  spaces/AAQA  "); err != nil {
+		t.Fatalf("resolveSpace(padded space ID) error: %v", err)
+	}
+	if gotSpace != "spaces/AAQA" {
+		t.Errorf("GetSpace got %q, want spaces/AAQA", gotSpace)
+	}
+
+	if _, err := resolveSpace(context.Background(), api, "  linh@example.com  "); err != nil {
+		t.Fatalf("resolveSpace(padded email) error: %v", err)
+	}
+	if gotUser != "users/linh@example.com" {
+		t.Errorf("FindDirectMessage got %q, want users/linh@example.com", gotUser)
+	}
+}
+
+func TestSpaceNamesIgnoresEmptyDirectoryNames(t *testing.T) {
+	cache := newCachedDirectory(&fakeDirectory{
+		people: map[string]Person{
+			"users/2": {Name: ""},
+		},
+	}, filepath.Join(t.TempDir(), "people.json"), false)
+	cache.Remember("spaces/DM_CACHED_EMPTY", Person{Name: ""})
+
+	api := &fakeAPI{
+		t:         t,
+		readState: readStateFor(nil),
+		latest: func(parent string, _ int) ([]*chatapi.Message, error) {
+			return []*chatapi.Message{
+				{Name: parent + "/messages/t1.m1", Sender: &chatapi.User{Name: "users/2"}},
+			}, nil
+		},
+	}
+	spaces := []*chatapi.Space{
+		{Name: "spaces/DM_CACHED_EMPTY", SpaceType: "DIRECT_MESSAGE"},
+		{Name: "spaces/DM_LOOKUP_EMPTY", SpaceType: "DIRECT_MESSAGE"},
+	}
+
+	got := NewEngine(api, cache).spaceNames(context.Background(), spaces)
+	if len(got) != 0 {
+		t.Fatalf("spaceNames() = %v, want empty map when resolved/recalled names are blank", got)
+	}
+	if p, ok := cache.Recall("spaces/DM_LOOKUP_EMPTY"); ok && p.Name == "" {
+		t.Fatalf("empty name must not be cached for spaces/DM_LOOKUP_EMPTY")
+	}
+}
+
+func TestSpaceNamesDoesNotPoisonCacheWhenMeIDUnavailable(t *testing.T) {
+	cache := newCachedDirectory(&fakeDirectory{
+		people: map[string]Person{
+			meUser: {Name: "My Own Name"},
+		},
+	}, filepath.Join(t.TempDir(), "people.json"), false)
+
+	latestCalls := 0
+	api := &fakeAPI{
+		t: t,
+		readState: func(string) (string, time.Time, error) {
+			return "", time.Time{}, &googleapi.Error{Code: 403, Message: "Request had insufficient authentication scopes."}
+		},
+		latest: func(parent string, _ int) ([]*chatapi.Message, error) {
+			latestCalls++
+			return []*chatapi.Message{
+				{Name: parent + "/messages/t1.m1", Sender: &chatapi.User{Name: meUser}},
+			}, nil
+		},
+	}
+	spaces := []*chatapi.Space{
+		{Name: "spaces/DM1", SpaceType: "DIRECT_MESSAGE"},
+	}
+
+	got := NewEngine(api, cache).spaceNames(context.Background(), spaces)
+	if len(got) != 0 {
+		t.Fatalf("spaceNames() = %v, want empty map when meID cannot be resolved", got)
+	}
+	if latestCalls != 0 {
+		t.Fatalf("LatestMessages called %d times when meID unavailable, want 0", latestCalls)
+	}
+	if p, ok := cache.Recall("spaces/DM1"); ok {
+		t.Fatalf("cache was poisoned with %+v for spaces/DM1 when meID failed", p)
+	}
+}
+
+func TestSpaceNamesUsesNamedSpacesToResolveMeID(t *testing.T) {
+	dir := &fakeDirectory{
+		people: map[string]Person{
+			meUser:    {Name: "Me"},
+			"users/2": {Name: "Linh Tran"},
+		},
+	}
+	api := &fakeAPI{
+		t: t,
+		readState: func(spaceName string) (string, time.Time, error) {
+			if spaceName == "spaces/NAMED" {
+				return "users/114427003/spaces/NAMED/spaceReadState", time.Time{}, nil
+			}
+			return "", time.Time{}, &googleapi.Error{Code: 403, Message: "Forbidden"}
+		},
+		latest: func(parent string, _ int) ([]*chatapi.Message, error) {
+			return []*chatapi.Message{
+				{Name: parent + "/messages/t1.m2", Sender: &chatapi.User{Name: meUser}},
+				{Name: parent + "/messages/t1.m1", Sender: &chatapi.User{Name: "users/2"}},
+			}, nil
+		},
+	}
+	spaces := []*chatapi.Space{
+		{Name: "spaces/NAMED", DisplayName: "Engineering", SpaceType: "SPACE"},
+		{Name: "spaces/DM1", SpaceType: "DIRECT_MESSAGE"},
+	}
+
+	got := NewEngine(api, dir).spaceNames(context.Background(), spaces)
+	if got["spaces/DM1"] != "Linh Tran" {
+		t.Fatalf("spaceNames()[spaces/DM1] = %q, want Linh Tran", got["spaces/DM1"])
+	}
+}
+
+func TestProbeSendersShortCircuitsOnGlobalError(t *testing.T) {
+	rateErr := &googleapi.Error{Code: 429, Message: "Too Many Requests"}
+	spaces := make([]*chatapi.Space, 40)
+	for i := range spaces {
+		spaces[i] = &chatapi.Space{Name: fmt.Sprintf("spaces/DM%d", i), SpaceType: "DIRECT_MESSAGE"}
+	}
+	var calls atomic.Int32
+	api := &fakeAPI{
+		t: t,
+		latest: func(string, int) ([]*chatapi.Message, error) {
+			calls.Add(1)
+			return nil, rateErr
+		},
+	}
+
+	got, err := NewEngine(api, nullDirectory{}).probeSenders(context.Background(), spaces, meUser)
+	if !errors.Is(err, rateErr) {
+		t.Fatalf("probeSenders() err = %v, want %v", err, rateErr)
+	}
+	if len(got) != 0 {
+		t.Fatalf("probeSenders() = %v, want empty", got)
+	}
+	if n := calls.Load(); n > maxConcurrentSpaces+1 {
+		t.Fatalf("LatestMessages called %d times across 40 spaces on 429; expected short-circuit", n)
+	}
+}
+
+func TestSpaceNamesWarnsWhenReadStateFails(t *testing.T) {
+	scopeErr := &googleapi.Error{Code: 403, Message: "Request had insufficient authentication scopes."}
+	api := &fakeAPI{
+		t:      t,
+		spaces: []*chatapi.Space{{Name: "spaces/DM1", SpaceType: "DIRECT_MESSAGE"}},
+		readState: func(string) (string, time.Time, error) {
+			return "", time.Time{}, scopeErr
+		},
+	}
+
+	list, err := NewEngine(api, nullDirectory{}).Spaces(context.Background(), Query{})
+	if err != nil {
+		t.Fatalf("Spaces() error: %v", err)
+	}
+	if len(list.Warnings) != 1 || !strings.Contains(list.Warnings[0], "cannot resolve DM names") || !strings.Contains(list.Warnings[0], "missing OAuth scopes") {
+		t.Fatalf("Warnings = %v, want DM resolution warning mentioning missing OAuth scopes", list.Warnings)
+	}
+}
+
+func TestSpaceNamesWarnsWhenProbeSendersHitsGlobalError(t *testing.T) {
+	rateErr := &googleapi.Error{Code: 429, Message: "Too Many Requests"}
+	spaces := make([]*chatapi.Space, 20)
+	for i := range spaces {
+		spaces[i] = &chatapi.Space{Name: fmt.Sprintf("spaces/DM%d", i), SpaceType: "DIRECT_MESSAGE"}
+	}
+	var calls atomic.Int32
+	api := &fakeAPI{
+		t:         t,
+		spaces:    spaces,
+		readState: readStateFor(nil),
+		latest: func(string, int) ([]*chatapi.Message, error) {
+			calls.Add(1)
+			return nil, rateErr
+		},
+	}
+
+	list, err := NewEngine(api, nullDirectory{}).Spaces(context.Background(), Query{})
+	if err != nil {
+		t.Fatalf("Spaces() error: %v", err)
+	}
+	if len(list.Warnings) != 1 || !strings.Contains(list.Warnings[0], "cannot resolve DM names") || !strings.Contains(list.Warnings[0], "rate limited") {
+		t.Fatalf("Warnings = %v, want DM resolution warning mentioning rate limited", list.Warnings)
+	}
+	if n := calls.Load(); n > maxConcurrentSpaces+1 {
+		t.Fatalf("LatestMessages called %d times across 20 spaces on 429; expected short-circuit", n)
 	}
 }

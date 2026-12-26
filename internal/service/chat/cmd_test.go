@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -850,16 +851,74 @@ func TestChatMessageDownloadTablePristineFriendlyErrorsAndFallbackName(t *testin
 	}
 }
 
-func TestChatThreadRequiresSpaceFlag(t *testing.T) {
-	srv := chatServer(t)
-	var out, errBuf bytes.Buffer
-	cmd := New().Command(testDeps(t, srv, "text", false, &out))
-	cmd.SetOut(&out)
-	cmd.SetErr(&errBuf)
-	cmd.SetArgs([]string{"thread", "spaces/A/threads/t1"})
-	err := cmd.ExecuteContext(context.Background())
-	if err == nil || !strings.Contains(err.Error(), `required flag(s) "space" not set`) {
-		t.Fatalf("expected required flag space error, got %v", err)
+func TestChatThreadRequiresSpaceOnlyForShortIDAndDerivesFromFullRefOrURL(t *testing.T) {
+	t.Run("bare short thread ID fails fast before NewClient", func(t *testing.T) {
+		srv := chatServer(t)
+		var out, errBuf bytes.Buffer
+		deps := testDeps(t, srv, "text", false, &out)
+		deps.NewClient = func(context.Context, ...string) (*http.Client, error) {
+			t.Fatal("NewClient must not be called when bare thread ID lacks --space")
+			return nil, nil
+		}
+		cmd := New().Command(deps)
+		cmd.SetOut(&out)
+		cmd.SetErr(&errBuf)
+		cmd.SetArgs([]string{"thread", "t1"})
+		err := cmd.ExecuteContext(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "--space") {
+			t.Fatalf("expected --space required error, got %v", err)
+		}
+	})
+
+	for _, args := range [][]string{
+		{"thread", "spaces/A/threads/t1"},
+		{"thread", "https://chat.google.com/room/A/t1/m9"},
+		{"messages", "--thread", "spaces/A/threads/t1"},
+		{"messages", "--thread", "https://chat.google.com/room/A/t1/m9"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var gotFilter string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/spaces/A":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"name": "spaces/A", "displayName": "Engineering", "spaceType": "SPACE", "spaceThreadingState": "THREADED_MESSAGES",
+					})
+				case "/v1/spaces/A/messages":
+					gotFilter = r.URL.Query().Get("filter")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"messages": []map[string]any{{
+							"name":       "spaces/A/messages/t1.t1",
+							"thread":     map[string]any{"name": "spaces/A/threads/t1"},
+							"createTime": "2026-06-01T09:00:00Z",
+							"text":       "opening message",
+							"sender":     map[string]any{"name": "users/1", "type": "HUMAN"},
+						}},
+					})
+				case "/v1/users/me/spaces/A/spaceReadState":
+					_ = json.NewEncoder(w).Encode(map[string]any{"name": "users/1/spaces/A/spaceReadState"})
+				case "/v1/people:batchGet":
+					_ = json.NewEncoder(w).Encode(map[string]any{"responses": []any{}})
+				default:
+					t.Errorf("unexpected HTTP request to %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			var out, errBuf bytes.Buffer
+			cmd := New().Command(testDeps(t, srv, "json", true, &out))
+			cmd.SilenceUsage = true
+			cmd.SetOut(&out)
+			cmd.SetErr(&errBuf)
+			cmd.SetArgs(args)
+			if err := cmd.ExecuteContext(context.Background()); err != nil {
+				t.Fatalf("ExecuteContext(%v) error: %v", args, err)
+			}
+			if want := `thread.name = "spaces/A/threads/t1"`; gotFilter != want {
+				t.Fatalf("filter = %q, want %q", gotFilter, want)
+			}
+		})
 	}
 }
 
@@ -914,6 +973,7 @@ func TestChatThreadRespectsExplicitLimitAndResolvesDisplayName(t *testing.T) {
 
 	var out, errBuf bytes.Buffer
 	cmd := New().Command(testDeps(t, srv, "json", true, &out))
+	cmd.SilenceUsage = true
 	cmd.SetOut(&out)
 	cmd.SetErr(&errBuf)
 	cmd.SetArgs([]string{"thread", "t1", "--space", "Engineering", "--limit", "1"})
@@ -976,6 +1036,7 @@ func TestChatSpacesUnreadReportsSpaceErrorsToStderrAndKeepsJSONPristine(t *testi
 
 	var out, errBuf bytes.Buffer
 	cmd := New().Command(testDeps(t, srv, "json", true, &out))
+	cmd.SilenceUsage = true
 	cmd.SetOut(&out)
 	cmd.SetErr(&errBuf)
 	cmd.SetArgs([]string{"spaces", "--unread"})
@@ -992,6 +1053,438 @@ func TestChatSpacesUnreadReportsSpaceErrorsToStderrAndKeepsJSONPristine(t *testi
 	}
 	if !strings.Contains(errBuf.String(), "BrokenSpace") || !strings.Contains(errBuf.String(), "permission denied") {
 		t.Fatalf("stderr should report failed space error, got:\n%s", errBuf.String())
+	}
+}
+
+func TestReportSpaceErrorsSanitizesSpaceName(t *testing.T) {
+	var buf bytes.Buffer
+	reportSpaceErrors(&buf, []SpaceError{{
+		SpaceID:   "spaces/B",
+		SpaceName: "Evil\x1b]52;c;YWJj\x07Space\r\n",
+		Err:       errors.New("denied"),
+	}})
+	got := buf.String()
+	if strings.ContainsAny(got, "\x1b\x07\r") || strings.Contains(got, "52;c;") {
+		t.Fatalf("reportSpaceErrors leaked control sequence: %q", got)
+	}
+	if !strings.Contains(got, "EvilSpace") {
+		t.Fatalf("expected sanitized space name in %q", got)
+	}
+}
+
+func TestChatMessageDownloadSanitizesAttachmentOutput(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/spaces/A/messages/t1.m1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":       "spaces/A/messages/t1.m1",
+				"thread":     map[string]any{"name": "spaces/A/threads/t1"},
+				"createTime": "2026-07-25T09:12:00Z",
+				"text":       "with file",
+				"sender":     map[string]any{"name": "users/1", "displayName": "Alice", "type": "HUMAN"},
+				"attachment": []map[string]any{{
+					"name":              "spaces/A/messages/t1.m1/attachments/a1",
+					"contentName":       "evil\x1b]52;c;YWJj\x07.txt",
+					"source":            "UPLOADED_CONTENT",
+					"attachmentDataRef": map[string]any{"resourceName": "media/res1"},
+				}},
+			})
+		case "/v1/users/me/spaces/A/spaceReadState":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "users/1/spaces/A/spaceReadState"})
+		case "/v1/media/media/res1":
+			_, _ = w.Write([]byte("payload"))
+		case "/v1/people:batchGet":
+			_ = json.NewEncoder(w).Encode(map[string]any{"responses": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	outDir := t.TempDir()
+	var out, errBuf bytes.Buffer
+	cmd := New().Command(testDeps(t, srv, "text", false, &out))
+	cmd.SetOut(&out)
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"message", "A/t1/m1", "--download", "--output-dir", outDir})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("ExecuteContext error: %v", err)
+	}
+	combined := out.String() + errBuf.String()
+	if strings.ContainsAny(combined, "\x1b\x07") || strings.Contains(combined, "52;c;") {
+		t.Fatalf("download output leaked terminal escape sequence:\n%q", combined)
+	}
+	if !strings.Contains(out.String(), "Downloaded evil.txt -> ") {
+		t.Fatalf("expected sanitized download status line, got:\n%s", out.String())
+	}
+}
+
+func TestChatMessageAcceptsCanonicalNonDottedIDAndRejectsSpaceConflict(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/spaces/A/messages/client-custom-id":
+			gotPath = r.URL.Path
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":       "spaces/A/messages/client-custom-id",
+				"thread":     map[string]any{"name": "spaces/A/threads/t1"},
+				"createTime": "2026-07-25T09:12:00Z",
+				"text":       "custom id msg",
+				"sender":     map[string]any{"name": "users/1", "displayName": "Alice", "type": "HUMAN"},
+			})
+		case "/v1/users/me/spaces/A/spaceReadState":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "users/1/spaces/A/spaceReadState"})
+		case "/v1/people:batchGet":
+			_ = json.NewEncoder(w).Encode(map[string]any{"responses": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var out, errBuf bytes.Buffer
+	cmd := New().Command(testDeps(t, srv, "text", false, &out))
+	cmd.SetOut(&out)
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"message", "spaces/A/messages/client-custom-id"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("message with non-dotted canonical ID failed: %v", err)
+	}
+	if gotPath != "/v1/spaces/A/messages/client-custom-id" {
+		t.Fatalf("requested path = %q", gotPath)
+	}
+	if !strings.Contains(out.String(), "custom id msg") {
+		t.Fatalf("expected message body in output, got:\n%s", out.String())
+	}
+
+	// Conflicting --space must fail fast locally.
+	out.Reset()
+	errBuf.Reset()
+	cmd2 := New().Command(testDeps(t, srv, "text", false, &out))
+	cmd2.SetOut(&out)
+	cmd2.SetErr(&errBuf)
+	cmd2.SetArgs([]string{"message", "spaces/A/messages/client-custom-id", "--space", "B"})
+	err := cmd2.ExecuteContext(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "conflicts") {
+		t.Fatalf("expected conflict error, got: %v", err)
+	}
+}
+
+func TestInvalidSpaceTypeFlagRejected(t *testing.T) {
+	srv := chatServer(t)
+	for _, subArgs := range [][]string{
+		{"spaces", "--type", "dms"},
+		{"messages", "--type", "room"},
+	} {
+		var out, errBuf bytes.Buffer
+		cmd := New().Command(testDeps(t, srv, "text", false, &out))
+		cmd.SetOut(&out)
+		cmd.SetErr(&errBuf)
+		cmd.SetArgs(subArgs)
+		err := cmd.ExecuteContext(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "invalid --type") {
+			t.Errorf("%v: err = %v, want invalid --type error", subArgs, err)
+		}
+	}
+}
+
+func TestChatThreadRejectsRedundantThreadFlagAndUpdatesHelp(t *testing.T) {
+	srv := chatServer(t)
+	var out, errBuf bytes.Buffer
+	cmd := New().Command(testDeps(t, srv, "text", false, &out))
+	cmd.SetOut(&out)
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"thread", "t1", "--space", "spaces/A", "--thread", "t2"})
+	err := cmd.ExecuteContext(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "--thread") {
+		t.Fatalf("expected error rejecting --thread on 'chat thread', got: %v", err)
+	}
+
+	// Check messages --thread flag help mentions short ID / URL / --space.
+	messagesSub, _, err := cmd.Find([]string{"messages"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := messagesSub.Flags().Lookup("thread").Usage
+	if !strings.Contains(usage, "URL") || !strings.Contains(usage, "--space") {
+		t.Errorf("messages --thread usage = %q, want mention of URL and --space", usage)
+	}
+}
+
+func TestChatMessageDownloadOutWithMultipleAttachmentsFailsBeforeRender(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/spaces/A/messages/t1.m1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":       "spaces/A/messages/t1.m1",
+				"text":       "Two files",
+				"createTime": "2026-07-25T09:12:00Z",
+				"sender":     map[string]any{"name": "users/1", "displayName": "Linh", "type": "HUMAN"},
+				"attachment": []map[string]any{
+					{
+						"name":              "spaces/A/messages/t1.m1/attachments/a1",
+						"contentName":       "one.txt",
+						"source":            "UPLOADED_CONTENT",
+						"attachmentDataRef": map[string]any{"resourceName": "res1"},
+					},
+					{
+						"name":              "spaces/A/messages/t1.m1/attachments/a2",
+						"contentName":       "two.txt",
+						"source":            "UPLOADED_CONTENT",
+						"attachmentDataRef": map[string]any{"resourceName": "res2"},
+					},
+				},
+			})
+		case "/v1/users/me/spaces/A/spaceReadState":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "users/1/spaces/A/spaceReadState"})
+		case "/v1/people:batchGet":
+			_ = json.NewEncoder(w).Encode(map[string]any{"responses": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var out, errBuf bytes.Buffer
+	cmd := New().Command(testDeps(t, srv, "json", true, &out))
+	cmd.SilenceUsage = true
+	cmd.SetOut(&out)
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"message", "A/t1/m1", "--download", "--out", filepath.Join(t.TempDir(), "single.txt")})
+	err := cmd.ExecuteContext(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "multiple attachments") {
+		t.Fatalf("err = %v, want multiple attachments --out error", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("stdout must remain empty when --out validation fails, got:\n%s", out.String())
+	}
+}
+
+func TestChatThreadAndThreadsRejectEmptyInputsAndFlagMisuse(t *testing.T) {
+	srv := chatServer(t)
+	cases := []struct {
+		args    []string
+		wantErr string
+	}{
+		{[]string{"thread", "", "--space", "Engineering"}, "thread"},
+		{[]string{"thread", "   ", "--space", "Engineering"}, "thread"},
+		{[]string{"threads", "--space", ""}, "--space"},
+		{[]string{"threads", "--space", "   "}, "--space"},
+		{[]string{"threads", "--space", "Engineering", "--thread", "t1"}, "--thread"},
+		{[]string{"messages", "--since", "2026-07-25", "--until", "2026-07-20"}, "--since"},
+		{[]string{"messages", "--since", "2026-07-25", "--until", "2026-07-25"}, "--since"},
+		{[]string{"messages", "--limit", "-1"}, "--limit"},
+		{[]string{"threads", "--space", "Engineering", "--limit", "-5"}, "--limit"},
+	}
+
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			deps := testDeps(t, srv, "text", false, &out)
+			deps.NewClient = func(context.Context, ...string) (*http.Client, error) {
+				t.Fatalf("NewClient must not be called for invalid args %v", tc.args)
+				return nil, nil
+			}
+			cmd := New().Command(deps)
+			cmd.SilenceUsage = true
+			cmd.SetOut(&out)
+			cmd.SetErr(&errBuf)
+			cmd.SetArgs(tc.args)
+			err := cmd.ExecuteContext(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("%v: err = %v, want substring %q", tc.args, err, tc.wantErr)
+			}
+		})
+	}
+
+	// Ensure --thread is hidden on chat threads.
+	var out bytes.Buffer
+	cmd := New().Command(testDeps(t, srv, "text", false, &out))
+	threadsSub, _, err := cmd.Find([]string{"threads"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := threadsSub.Flags().Lookup("thread"); f != nil && !f.Hidden {
+		t.Errorf("threads --thread flag should be hidden")
+	}
+}
+
+func TestNameCachePathRejectsUnsafeProfileNames(t *testing.T) {
+	dir := t.TempDir()
+	for _, bad := range []string{"../evil", "a/b", `a\b`, ".", ".."} {
+		deps := &service.Deps{ConfigDir: dir}
+		deps.Profile.Name = bad
+		if got := nameCachePath(deps); got != "" {
+			t.Errorf("nameCachePath(%q) = %q, want empty string", bad, got)
+		}
+	}
+	deps := &service.Deps{ConfigDir: dir}
+	deps.Profile.Name = "work-profile_1"
+	want := filepath.Join(dir, "cache", "people-work-profile_1.json")
+	if got := nameCachePath(deps); got != want {
+		t.Errorf("nameCachePath(valid) = %q, want %q", got, want)
+	}
+}
+
+func TestResolveTextInputBoundsStdinSize(t *testing.T) {
+	cmd := &cobra.Command{}
+	cmd.SetIn(strings.NewReader(strings.Repeat("a", (1<<20)+1)))
+	_, err := resolveTextInput(cmd, false, "", nil)
+	if err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("expected stdin size limit error, got %v", err)
+	}
+}
+
+func TestFlagOnlyCommandsRejectPositionalArgs(t *testing.T) {
+	srv := chatServer(t)
+	cases := [][]string{
+		{"messages", "Engineering"},
+		{"unread", "Engineering"},
+		{"mentions", "Engineering"},
+		{"threads", "--space", "Engineering", "extra"},
+		{"spaces", "dm"},
+	}
+	for _, args := range cases {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			deps := testDeps(t, srv, "text", false, &out)
+			deps.NewClient = func(context.Context, ...string) (*http.Client, error) {
+				t.Fatalf("NewClient must not be called for unexpected positional args %v", args)
+				return nil, nil
+			}
+			cmd := New().Command(deps)
+			cmd.SilenceUsage = true
+			cmd.SetOut(&out)
+			cmd.SetErr(&errBuf)
+			cmd.SetArgs(args)
+			if err := cmd.ExecuteContext(context.Background()); err == nil {
+				t.Fatalf("%v succeeded, want error rejecting positional arg", args)
+			}
+		})
+	}
+}
+
+func TestWhitespaceSpaceAndThreadFlagsFailLocally(t *testing.T) {
+	srv := chatServer(t)
+	cases := []struct {
+		args    []string
+		wantErr string
+	}{
+		{[]string{"messages", "--space", "spaces/A", "--thread", "   "}, "thread"},
+		{[]string{"messages", "--space", "spaces/A", "--thread", ""}, "thread"},
+		{[]string{"messages", "--space", "   "}, "--space"},
+		{[]string{"messages", "--space", ""}, "--space"},
+		{[]string{"unread", "--space", "   "}, "--space"},
+		{[]string{"mentions", "--space", "   "}, "--space"},
+		{[]string{"thread", "t1", "--space", "   "}, "--space"},
+	}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			deps := testDeps(t, srv, "text", false, &out)
+			deps.NewClient = func(context.Context, ...string) (*http.Client, error) {
+				t.Fatalf("NewClient must not be called for whitespace flag %v", tc.args)
+				return nil, nil
+			}
+			cmd := New().Command(deps)
+			cmd.SilenceUsage = true
+			cmd.SetOut(&out)
+			cmd.SetErr(&errBuf)
+			cmd.SetArgs(tc.args)
+			err := cmd.ExecuteContext(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("%v: err = %v, want substring %q", tc.args, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestDevNullIsNotTreatedAsTerminal(t *testing.T) {
+	devNullIn, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNullIn.Close()
+
+	devNullOut, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNullOut.Close()
+
+	if isTerminalReader(devNullIn) {
+		t.Fatal("os.DevNull reader must not be treated as a TTY")
+	}
+	if isTerminal(devNullOut) {
+		t.Fatal("os.DevNull writer must not be treated as a TTY")
+	}
+
+	srv := chatServer(t)
+	var out bytes.Buffer
+	deps := testDeps(t, srv, "text", false, &out)
+	deps.NewClient = func(context.Context, ...string) (*http.Client, error) {
+		t.Fatal("NewClient must not be called when deleting non-interactively with /dev/null")
+		return nil, nil
+	}
+	cmd := New().Command(deps)
+	cmd.SilenceUsage = true
+	cmd.SetIn(devNullIn)
+	cmd.SetOut(&out)
+	cmd.SetErr(devNullOut)
+	cmd.SetArgs([]string{"delete", "A/t1/m1"})
+	err = cmd.ExecuteContext(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "confirmation required") {
+		t.Fatalf("chat delete with /dev/null err = %v, want confirmation required", err)
+	}
+}
+
+func TestIsTerminalHandlesNilFileAndPipe(t *testing.T) {
+	var nilFile *os.File
+	if isTerminal(nilFile) {
+		t.Fatal("nil *os.File writer must not be treated as a TTY")
+	}
+	if isTerminalReader(nilFile) {
+		t.Fatal("nil *os.File reader must not be treated as a TTY")
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	if isTerminalReader(r) {
+		t.Fatal("pipe reader must not be treated as a TTY")
+	}
+	if isTerminal(w) {
+		t.Fatal("pipe writer must not be treated as a TTY")
+	}
+}
+
+func TestReportSanitizesControlSequencesInErrorsAndWarnings(t *testing.T) {
+	var buf bytes.Buffer
+	reportSpaceErrors(&buf, []SpaceError{{
+		SpaceID:   "spaces/A",
+		SpaceName: "Alpha\x1b[31m",
+		Err:       errors.New("denied \x1b]52;c;YWJj\x07 here"),
+	}})
+	reportWarnings(&buf, []string{
+		"cannot resolve sender names: \x1b[31mboom\x1b[0m\n         run 'gsvc auth login' to enable sender names",
+	})
+
+	out := buf.String()
+	if strings.ContainsAny(out, "\x1b\x07") {
+		t.Fatalf("report output contains raw escape/control chars: %q", out)
+	}
+	if strings.Contains(out, "52;c;") {
+		t.Fatalf("report output leaked OSC payload: %q", out)
+	}
+	if !strings.Contains(out, "warning: Alpha: denied  here\n") {
+		t.Errorf("sanitized space error missing expected line:\n%s", out)
+	}
+	if !strings.Contains(out, "warning: cannot resolve sender names: boom\n         run 'gsvc auth login' to enable sender names\n") {
+		t.Errorf("sanitized warning did not preserve multi-line indentation:\n%s", out)
 	}
 }
 

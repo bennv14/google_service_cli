@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"errors"
 	"io"
 
 	"github.com/spf13/cobra"
@@ -29,6 +30,10 @@ Requires interactive confirmation unless --yes/-y is passed.`,
 		Annotations: map[string]string{annotationNoDirectory: "true"},
 		Args:        cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			interactive := isInteractiveTTY(cmd.InOrStdin(), cmd.ErrOrStderr())
+			if !yes && !interactive {
+				return errors.New("confirmation required: pass --yes to delete in non-interactive mode")
+			}
 			ctx := cmd.Context()
 			w, err := newChatWriter(ctx, d, false, false)
 			if err != nil {
@@ -37,7 +42,7 @@ Requires interactive confirmation unless --yes/-y is passed.`,
 			res, err := w.Delete(ctx, args[0], DeleteOpts{
 				Space:       space,
 				Yes:         yes,
-				Interactive: isInteractiveTTY(cmd.InOrStdin(), cmd.ErrOrStderr()),
+				Interactive: interactive,
 				In:          cmd.InOrStdin(),
 				ErrOut:      cmd.ErrOrStderr(),
 			})

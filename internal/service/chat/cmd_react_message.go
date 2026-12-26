@@ -1,6 +1,9 @@
 package chat
 
 import (
+	"errors"
+	"strings"
+
 	"github.com/spf13/cobra"
 
 	"github.com/bennv14/google_service_cli/internal/gerr"
@@ -18,6 +21,9 @@ func reactCmd(d *service.Deps) *cobra.Command {
 		Annotations: map[string]string{annotationNoDirectory: "true"},
 		Args:        cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(args[1]) == "" {
+				return errors.New("emoji cannot be empty")
+			}
 			ctx := cmd.Context()
 			w, err := newChatWriter(ctx, d, false, false)
 			if err != nil {

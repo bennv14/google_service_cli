@@ -169,10 +169,10 @@ func (r Result) Rows() [][]string {
 			for _, m := range tg.Messages {
 				rows = append(rows, []string{
 					m.CreateTime.Format("2006-01-02 15:04"),
-					sg.Space.Name,
-					shortID(tg.Thread.ID),
-					m.Sender.Name,
-					excerpt(oneLine(m.Text), 80),
+					sanitizeInline(sg.Space.Name),
+					sanitizeInline(shortID(tg.Thread.ID)),
+					sanitizeInline(m.Sender.Name),
+					excerpt(oneLine(sanitizeInline(m.Text)), 80),
 				})
 			}
 		}
@@ -203,7 +203,12 @@ func (sl SpaceList) Rows() [][]string {
 	rows := make([][]string, 0, len(sl.Spaces))
 	for _, s := range sl.Spaces {
 		rows = append(rows, []string{
-			s.ID, s.Name, s.Type, s.Threading, strconv.Itoa(s.UnreadCount), s.Link,
+			sanitizeInline(s.ID),
+			sanitizeInline(s.Name),
+			sanitizeInline(s.Type),
+			sanitizeInline(s.Threading),
+			strconv.Itoa(s.UnreadCount),
+			sanitizeURL(s.Link),
 		})
 	}
 	return rows
@@ -231,13 +236,13 @@ func (sm SingleMessage) Rows() [][]string {
 		if name == "" {
 			name = shortID(a.Name)
 		}
-		attNames = append(attNames, name)
+		attNames = append(attNames, sanitizeInline(name))
 	}
 	return [][]string{{
 		sm.Message.CreateTime.Format("2006-01-02 15:04"),
-		sm.Message.ID,
-		sm.Message.Sender.Name,
-		excerpt(oneLine(sm.Message.Text), 80),
+		sanitizeInline(sm.Message.ID),
+		sanitizeInline(sm.Message.Sender.Name),
+		excerpt(oneLine(sanitizeInline(sm.Message.Text)), 80),
 		strings.Join(attNames, ", "),
 	}}
 }
@@ -256,7 +261,7 @@ func (dr DeleteResult) Rows() [][]string {
 	if dr.Deleted {
 		status = "deleted"
 	}
-	return [][]string{{dr.ID, status}}
+	return [][]string{{sanitizeInline(dr.ID), status}}
 }
 
 // ReactionResult is the output of `gsvc chat react <id> <emoji>`.
@@ -270,7 +275,7 @@ type ReactionResult struct {
 func (rr ReactionResult) Headers() []string { return []string{"ACTION", "EMOJI", "MESSAGE"} }
 
 func (rr ReactionResult) Rows() [][]string {
-	return [][]string{{rr.Action, rr.Emoji, rr.MessageID}}
+	return [][]string{{sanitizeInline(rr.Action), sanitizeInline(rr.Emoji), sanitizeInline(rr.MessageID)}}
 }
 
 // PinResult is the output of `gsvc chat pin` and `gsvc chat unpin`.
@@ -283,7 +288,7 @@ type PinResult struct {
 func (pr PinResult) Headers() []string { return []string{"ACTION", "MESSAGE"} }
 
 func (pr PinResult) Rows() [][]string {
-	return [][]string{{pr.Action, pr.MessageID}}
+	return [][]string{{sanitizeInline(pr.Action), sanitizeInline(pr.MessageID)}}
 }
 
 // plural renders "1 space" / "2 spaces".

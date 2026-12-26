@@ -373,8 +373,8 @@ func TestLatestMessagesAsksForNewestFirst(t *testing.T) {
 	}
 	// The API defaults to create_time ASC, which would hand back the oldest
 	// message ever sent — the exact opposite of what the probe needs.
-	if gotOrder != "create_time DESC" {
-		t.Fatalf("orderBy = %q, want create_time DESC", gotOrder)
+	if gotOrder != "createTime DESC" {
+		t.Fatalf("orderBy = %q, want createTime DESC", gotOrder)
 	}
 	if gotSize != "5" {
 		t.Fatalf("pageSize = %q, want 5", gotSize)
@@ -639,5 +639,110 @@ func TestDeleteMessagePin(t *testing.T) {
 	}
 	if gotMethod != http.MethodDelete || gotPath != "/v1/spaces/A/messagePins/t1.m1" {
 		t.Fatalf("request = %s %s, want DELETE /v1/spaces/A/messagePins/t1.m1", gotMethod, gotPath)
+	}
+}
+
+func TestDownloadMediaCleansUpTempFileOnRenameFailure(t *testing.T) {
+	cl := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("valid download bytes"))
+	})
+
+	parent := t.TempDir()
+	// Make targetPath an existing directory so os.Rename(file, dir) fails.
+	targetDir := filepath.Join(parent, "existing-dir")
+	if err := os.Mkdir(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	err := cl.DownloadMedia(context.Background(), "spaces/A/messages/m1/attachments/att1/media", targetDir)
+	if err == nil {
+		t.Fatal("expected rename error when targetPath is a directory, got nil")
+	}
+
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "existing-dir" {
+		t.Fatalf("expected temp file to be cleaned up on rename failure, parent entries = %v", entries)
+	}
+}
+
+func TestUploadAttachmentErrorsWhenAttachmentDataRefMissing(t *testing.T) {
+	cl := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{})
+	})
+
+	file := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(file, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := cl.UploadAttachment(context.Background(), "spaces/A", file)
+	if err == nil || !strings.Contains(err.Error(), "attachmentDataRef") {
+		t.Fatalf("err = %v, want missing attachmentDataRef error", err)
+	}
+}
+
+func TestListReactionsStopsOnRepeatingPageToken(t *testing.T) {
+	var calls int
+	cl := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"reactions": []map[string]any{
+				{"name": "spaces/A/messages/t1.m1/reactions/r1", "emoji": map[string]any{"unicode": "👍"}},
+			},
+			"nextPageToken": "same-tok",
+		})
+	})
+
+	_, err := cl.ListReactions(context.Background(), "spaces/A/messages/t1.m1", "")
+	if err == nil || !strings.Contains(err.Error(), "repeating page token") {
+		t.Fatalf("err = %v, want repeating page token error", err)
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
+	}
+}
+
+func TestListReactionsStopsAtMaxPages(t *testing.T) {
+	var calls int
+	cl := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"reactions": []map[string]any{
+				{"name": "spaces/A/messages/t1.m1/reactions/r1", "emoji": map[string]any{"unicode": "👍"}},
+			},
+			"nextPageToken": fmt.Sprintf("tok-%d", calls),
+		})
+	})
+
+	_, err := cl.ListReactions(context.Background(), "spaces/A/messages/t1.m1", "")
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d pages", maxPages)) {
+		t.Fatalf("err = %v, want maxPages error", err)
+	}
+	if calls != maxPages {
+		t.Fatalf("calls = %d, want %d", calls, maxPages)
+	}
+}
+
+func TestListMessagesStopsAtMaxPages(t *testing.T) {
+	var calls int
+	cl := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"messages": []map[string]any{
+				{"name": fmt.Sprintf("spaces/A/messages/t1.m%d", calls), "createTime": "2026-07-25T09:00:00Z"},
+			},
+			"nextPageToken": fmt.Sprintf("tok-%d", calls),
+		})
+	})
+
+	_, err := cl.ListMessages(context.Background(), "spaces/A", ListOpts{})
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d pages", maxPages)) {
+		t.Fatalf("err = %v, want maxPages error", err)
+	}
+	if calls != maxPages {
+		t.Fatalf("calls = %d, want %d", calls, maxPages)
 	}
 }

@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -450,6 +451,125 @@ func TestPinsContextCancellationReturnsError(t *testing.T) {
 		_, err := NewEngine(api, nullDirectory{}).Pins(ctx, PinsQuery{Spaces: []string{"A"}})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("cancelled during resolveNames", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		api := &fakeAPI{
+			t: t,
+			getSpace: func(name string) (*chatapi.Space, error) {
+				return &chatapi.Space{Name: name, DisplayName: "Alpha", SpaceType: "SPACE", SpaceThreadingState: "THREADED_MESSAGES"}, nil
+			},
+			listPins: func(string) ([]*chatapi.MessagePin, error) {
+				return []*chatapi.MessagePin{
+					{Name: "spaces/A/messagePins/t1.t1", Message: "spaces/A/messages/t1.t1"},
+				}, nil
+			},
+			getMessage: func(name string) (*chatapi.Message, error) {
+				return rawMsg(name, "spaces/A/threads/t1", "users/1", "", "pinned", "2026-07-25T09:00:00Z"), nil
+			},
+		}
+
+		_, err := NewEngine(api, cancelOnLookupDir{cancel: cancel}).Pins(ctx, PinsQuery{Spaces: []string{"A"}})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
+}
+
+func TestEnginePinsShortCircuitsAndReturnsGlobalErrorOnHydrate(t *testing.T) {
+	scopeErr := &googleapi.Error{
+		Code:    403,
+		Message: "Request had insufficient authentication scopes.",
+	}
+	pins := make([]*chatapi.MessagePin, 30)
+	for i := range pins {
+		pins[i] = &chatapi.MessagePin{
+			Name:    fmt.Sprintf("spaces/A/messagePins/t%d.t%d", i, i),
+			Message: fmt.Sprintf("spaces/A/messages/t%d.t%d", i, i),
+		}
+	}
+	api := &fakeAPI{
+		t: t,
+		getSpace: func(name string) (*chatapi.Space, error) {
+			return &chatapi.Space{Name: name, DisplayName: "Alpha", SpaceType: "SPACE", SpaceThreadingState: "THREADED_MESSAGES"}, nil
+		},
+		listPins: func(string) ([]*chatapi.MessagePin, error) {
+			return pins, nil
+		},
+		getMessage: func(string) (*chatapi.Message, error) {
+			return nil, scopeErr
+		},
+	}
+
+	_, err := NewEngine(api, nullDirectory{}).Pins(context.Background(), PinsQuery{Spaces: []string{"A"}})
+	if !errors.Is(err, scopeErr) {
+		t.Fatalf("Engine.Pins err = %v, want %v", err, scopeErr)
+	}
+	if got := api.getMessageCalls(); got > maxConcurrentSpaces+1 {
+		t.Fatalf("GetMessage called %d times across 30 pins on global scope error; expected short-circuit", got)
+	}
+}
+
+func TestEnginePinsShortCircuitsAndReturnsGlobalErrorOnFetchSpacesAndPins(t *testing.T) {
+	spaceIDs := make([]string, 30)
+	for i := range spaceIDs {
+		spaceIDs[i] = fmt.Sprintf("S%d", i)
+	}
+
+	t.Run("GetSpace global error", func(t *testing.T) {
+		scopeErr := &googleapi.Error{
+			Code:    403,
+			Message: "Request had insufficient authentication scopes.",
+		}
+		var spaceCalls, pinCalls atomic.Int32
+		api := &fakeAPI{
+			t: t,
+			getSpace: func(string) (*chatapi.Space, error) {
+				spaceCalls.Add(1)
+				return nil, scopeErr
+			},
+			listPins: func(string) ([]*chatapi.MessagePin, error) {
+				pinCalls.Add(1)
+				return nil, nil
+			},
+		}
+
+		_, err := NewEngine(api, nullDirectory{}).Pins(context.Background(), PinsQuery{Spaces: spaceIDs})
+		if !errors.Is(err, scopeErr) {
+			t.Fatalf("Engine.Pins err = %v, want %v", err, scopeErr)
+		}
+		if got := spaceCalls.Load(); got > maxConcurrentSpaces+1 {
+			t.Fatalf("GetSpace called %d times across 30 spaces on global scope error; expected short-circuit", got)
+		}
+		if got := pinCalls.Load(); got != 0 {
+			t.Fatalf("ListMessagePins called %d times, want 0", got)
+		}
+	})
+
+	t.Run("ListMessagePins global error", func(t *testing.T) {
+		rateErr := &googleapi.Error{Code: 429, Message: "Too Many Requests"}
+		var pinCalls atomic.Int32
+		api := &fakeAPI{
+			t: t,
+			getSpace: func(name string) (*chatapi.Space, error) {
+				return &chatapi.Space{Name: name, DisplayName: name, SpaceType: "SPACE"}, nil
+			},
+			listPins: func(string) ([]*chatapi.MessagePin, error) {
+				pinCalls.Add(1)
+				return nil, rateErr
+			},
+		}
+
+		_, err := NewEngine(api, nullDirectory{}).Pins(context.Background(), PinsQuery{Spaces: spaceIDs})
+		if !errors.Is(err, rateErr) {
+			t.Fatalf("Engine.Pins err = %v, want %v", err, rateErr)
+		}
+		if got := pinCalls.Load(); got > maxConcurrentSpaces+1 {
+			t.Fatalf("ListMessagePins called %d times across 30 spaces on 429; expected short-circuit", got)
 		}
 	})
 }

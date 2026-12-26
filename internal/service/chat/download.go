@@ -2,10 +2,12 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 // DownloadResult records the outcome of downloading one attachment.
@@ -49,11 +51,21 @@ func (d *Downloader) DownloadAttachment(ctx context.Context, att AttachmentInfo,
 	}
 	if att.Source == "DRIVE_FILE" || att.DriveFileID != "" {
 		if att.DriveFileID != "" {
-			return fmt.Errorf("attachment %q is a Google Drive file (%s); download it with: gsvc drive download %s", att.ContentName, att.DriveFileID, att.DriveFileID)
+			driveID := sanitizeInline(att.DriveFileID)
+			return fmt.Errorf("attachment %q is a Google Drive file (%s); download it with: gsvc drive download %s", sanitizeInline(att.ContentName), driveID, driveID)
 		}
-		return fmt.Errorf("attachment %q is a Google Drive file and cannot be downloaded via Chat Media API", att.ContentName)
+		return fmt.Errorf("attachment %q is a Google Drive file and cannot be downloaded via Chat Media API", sanitizeInline(att.ContentName))
 	}
-	return fmt.Errorf("no download strategy available for attachment %q (source: %q)", att.ContentName, att.Source)
+	return fmt.Errorf("no download strategy available for attachment %q (source: %q)", sanitizeInline(att.ContentName), sanitizeInline(att.Source))
+}
+
+func (d *Downloader) hasStrategy(att AttachmentInfo) bool {
+	for _, s := range d.strategies {
+		if s != nil && s.CanHandle(att) {
+			return true
+		}
+	}
+	return false
 }
 
 // DownloadAll downloads all attachments to outDir (or customOut if a single attachment).
@@ -63,6 +75,9 @@ func (d *Downloader) DownloadAll(ctx context.Context, attachments []AttachmentIn
 	}
 
 	if customOut != "" {
+		if info, err := os.Stat(customOut); err == nil && info.IsDir() {
+			return nil, fmt.Errorf("output path %q is a directory; use --output-dir instead", customOut)
+		}
 		parent := filepath.Dir(customOut)
 		if parent != "" && parent != "." {
 			if err := os.MkdirAll(parent, 0o755); err != nil {
@@ -81,7 +96,11 @@ func (d *Downloader) DownloadAll(ctx context.Context, attachments []AttachmentIn
 	usedNames := make(map[string]bool, len(attachments))
 	results := make([]DownloadResult, 0, len(attachments))
 	for i, att := range attachments {
+		if err := ctx.Err(); err != nil {
+			return results, err
+		}
 		targetPath := customOut
+		var reservedName string
 		if targetPath == "" {
 			name := sanitizeAttachmentName(att.ContentName)
 			if name == "" {
@@ -90,18 +109,42 @@ func (d *Downloader) DownloadAll(ctx context.Context, attachments []AttachmentIn
 			if name == "" {
 				name = fmt.Sprintf("attachment-%d", i+1)
 			}
-			name = deduplicateFilename(name, usedNames)
-			targetPath = filepath.Join(outDir, name)
-			if rel, err := filepath.Rel(outDir, targetPath); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				name = deduplicateFilename(fmt.Sprintf("attachment-%d", i+1), usedNames)
+			probePath := filepath.Join(outDir, name)
+			if rel, err := filepath.Rel(outDir, probePath); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				name = fmt.Sprintf("attachment-%d", i+1)
+			}
+
+			if d.hasStrategy(att) {
+				var err error
+				reservedName, targetPath, err = reserveUniqueFilename(outDir, name, usedNames)
+				if err != nil {
+					results = append(results, DownloadResult{
+						Attachment: att,
+						LocalPath:  filepath.Join(outDir, name),
+						Err:        err,
+					})
+					continue
+				}
+			} else {
 				targetPath = filepath.Join(outDir, name)
 			}
 		}
 
+		err := d.DownloadAttachment(ctx, att, targetPath)
+		if err != nil && reservedName != "" {
+			_ = os.Remove(targetPath)
+			delete(usedNames, strings.ToLower(reservedName))
+		}
+		if err != nil && (isContextErr(err) || ctx.Err() != nil) {
+			if ctx.Err() != nil {
+				return results, ctx.Err()
+			}
+			return results, err
+		}
 		res := DownloadResult{
 			Attachment: att,
 			LocalPath:  targetPath,
-			Err:        d.DownloadAttachment(ctx, att, targetPath),
+			Err:        err,
 		}
 
 		results = append(results, res)
@@ -110,34 +153,126 @@ func (d *Downloader) DownloadAll(ctx context.Context, attachments []AttachmentIn
 	return results, nil
 }
 
-// sanitizeAttachmentName neutralizes path traversal across both POSIX and
-// Windows path separators, returning "" if nothing safe remains.
+// maxAttachmentNameBytes leaves room below the 255-byte NAME_MAX limit for
+// deduplication suffixes (e.g. "-2") and temporary filenames.
+const maxAttachmentNameBytes = 200
+
+// sanitizeAttachmentName strips terminal escape, control, and Unicode BiDi
+// characters, removes leading/trailing dots and spaces, neutralizes path
+// traversal across both POSIX and Windows path separators, prefixes Windows
+// reserved device names, and caps length below filesystem limits.
 func sanitizeAttachmentName(raw string) string {
-	normalized := strings.ReplaceAll(raw, "\\", "/")
-	name := filepath.Base(filepath.Clean(normalized))
+	cleaned := sanitizeInline(raw)
+	normalized := strings.ReplaceAll(cleaned, "\\", "/")
+	name := strings.TrimSpace(filepath.Base(filepath.Clean(normalized)))
+	name = replaceWindowsIllegalChars(name)
+	name = strings.TrimSpace(strings.TrimLeft(name, ". "))
+	name = strings.TrimSpace(strings.TrimRight(name, ". "))
 	if name == "" || name == "." || name == ".." || name == "/" || name == "\\" {
+		return ""
+	}
+	stem := name
+	if dot := strings.IndexByte(name, '.'); dot >= 0 {
+		stem = strings.TrimRight(name[:dot], " ")
+	}
+	if isWindowsReservedName(stem) {
+		name = "_" + name
+	}
+	name = truncateFilenameBytes(name, maxAttachmentNameBytes)
+	name = strings.TrimSpace(strings.TrimRight(name, ". "))
+	if name == "" || name == "." || name == ".." {
 		return ""
 	}
 	return name
 }
 
-// deduplicateFilename ensures repeated attachment filenames in the same batch
-// (e.g. multiple pasted "image.png" screenshots) get unique names instead of
-// silently overwriting each other.
-func deduplicateFilename(name string, used map[string]bool) string {
-	key := strings.ToLower(name)
-	if !used[key] {
-		used[key] = true
+func replaceWindowsIllegalChars(name string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case ':', '<', '>', '"', '|', '?', '*':
+			return '_'
+		default:
+			return r
+		}
+	}, name)
+}
+
+func isWindowsReservedName(stem string) bool {
+	switch strings.ToUpper(stem) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	}
+	return false
+}
+
+func truncateFilenameBytes(name string, maxBytes int) string {
+	if len(name) <= maxBytes {
 		return name
 	}
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
-	for n := 2; ; n++ {
-		candidate := fmt.Sprintf("%s-%d%s", stem, n, ext)
-		ck := strings.ToLower(candidate)
-		if !used[ck] {
-			used[ck] = true
-			return candidate
+	if stem == "" || len(ext) > 32 || len(ext) >= maxBytes {
+		return truncateUTF8Bytes(name, maxBytes)
+	}
+	return truncateUTF8Bytes(stem, maxBytes-len(ext)) + ext
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := 0
+	for i := range s {
+		if i > maxBytes {
+			break
 		}
+		end = i
+	}
+	if end == 0 && len(s) > 0 {
+		_, size := utf8.DecodeRuneInString(s)
+		if size <= maxBytes {
+			return s[:size]
+		}
+		return ""
+	}
+	return s[:end]
+}
+
+func splitStemExt(name string) (stem, ext string) {
+	ext = filepath.Ext(name)
+	stem = strings.TrimSuffix(name, ext)
+	if stem == "" {
+		return name, ""
+	}
+	return stem, ext
+}
+
+// reserveUniqueFilename atomically creates an exclusive placeholder file in
+// outDir using O_CREATE|O_EXCL so concurrent downloads cannot overwrite each
+// other or pre-existing files on disk.
+func reserveUniqueFilename(outDir, name string, used map[string]bool) (string, string, error) {
+	stem, ext := splitStemExt(name)
+	for n := 1; ; n++ {
+		candidate := name
+		if n > 1 {
+			candidate = fmt.Sprintf("%s-%d%s", stem, n, ext)
+		}
+		key := strings.ToLower(candidate)
+		if used[key] {
+			continue
+		}
+		fullPath := filepath.Join(outDir, candidate)
+		f, err := os.OpenFile(fullPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			return "", "", fmt.Errorf("failed to reserve output file %q: %w", fullPath, err)
+		}
+		_ = f.Close()
+		used[key] = true
+		return candidate, fullPath, nil
 	}
 }

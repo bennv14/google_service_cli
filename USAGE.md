@@ -250,7 +250,10 @@ gsvc drive upload ./notes.md --to 1FolderId --name "Meeting notes.md"
 ## Chat commands
 
 Requires a Google Workspace account and the Chat API enabled in your OAuth
-client's project.
+client's project. If you sign in to multiple Google accounts in your browser and
+want generated space links to open a specific account index (`/u/<n>/`), set
+`defaults.chat_account_index: "<n>"` on your profile in `config.yaml` (defaults
+to `"0"`).
 
 **Thread titles.** Chat has no thread-title field — a thread's subject is
 whatever its first message says. Every command that shows threads labels each
@@ -293,7 +296,7 @@ All filters combine freely.
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--space <s>` | | Space ID, display name, or a DM partner's email |
-| `--thread <name>` | | Thread resource name (`spaces/X/threads/Y`), short ID, or URL (requires `--space`) |
+| `--thread <name>` | | Thread resource name (`spaces/X/threads/Y`), Chat URL, or short ID (short ID requires `--space`) |
 | `--since <t>` | | Lower time bound |
 | `--until <t>` | | Upper time bound |
 | `--unread` | | Only messages you have not read |
@@ -365,19 +368,21 @@ fetched so that a mention still arrives with the question it answers.
 
 ### `chat thread`
 
-Preset for `messages --space <S> --thread <T> --limit 0` — reads one thread in
-full, with no message cap. Takes the thread ID (short ID, full resource name, or
-Chat URL) as a positional argument and requires `--space`.
+Preset for `messages --thread <T> --limit 0` — reads one thread in full, with no
+message cap. Takes the thread ID (full resource name, Chat URL, or short ID) as
+a positional argument; `--space` is required only when passing a short thread
+ID.
 
 ```bash
+gsvc chat thread spaces/AAAA1111/threads/BBBB2222
+gsvc chat thread https://chat.google.com/room/AAAA1111/BBBB2222/CCCC3333
 gsvc chat thread BBBB2222 --space "Engineering"
-gsvc chat thread spaces/AAAA1111/threads/BBBB2222 --space AAAA1111
 ```
 
 ### `chat threads`
 
-List threads in a space within a time window (`--since` defaults to `30d`,
-`--limit` to `20` threads).
+List threads in a space within a time window (`--space` is required; `--since`
+defaults to `30d`, `--limit` to `20` threads).
 
 ```bash
 gsvc chat threads --space "Engineering"

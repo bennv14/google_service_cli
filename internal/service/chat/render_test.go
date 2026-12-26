@@ -572,4 +572,74 @@ func TestRenderSanitizesTerminalEscapeSequences(t *testing.T) {
 	if h != wantHyper {
 		t.Fatalf("hyper() = %q, want %q", h, wantHyper)
 	}
+
+	// Verify empty-messages threadLabel and unknown spaceTypeLabel also sanitize.
+	if got := threadLabel(ThreadGroup{Thread: ThreadInfo{ID: "spaces/A/threads/t1\x1b[31m"}}); got != "t1" {
+		t.Errorf("threadLabel(empty msgs) = %q, want %q", got, "t1")
+	}
+	if got := spaceTypeLabel("CUSTOM\x1b]52;c;YWJj\x07_TYPE"); got != "custom_type" {
+		t.Errorf("spaceTypeLabel(unknown) = %q, want %q", got, "custom_type")
+	}
+}
+
+func TestSanitizeTerminalStripsBidiControls(t *testing.T) {
+	raw := "invoice\u202egnp.exe\u202c\u2066iso\u2069\u200e\u200f\u061c"
+	if got := sanitizeInline(raw); got != "invoicegnp.exeiso" {
+		t.Fatalf("sanitizeInline() = %q, want %q", got, "invoicegnp.exeiso")
+	}
+	if got := sanitizeBody(raw); got != "invoicegnp.exeiso" {
+		t.Fatalf("sanitizeBody() = %q, want %q", got, "invoicegnp.exeiso")
+	}
+	if got := sanitizeURL("https://chat.google.com/\u202eroom/A"); got != "https://chat.google.com/room/A" {
+		t.Fatalf("sanitizeURL() = %q, want %q", got, "https://chat.google.com/room/A")
+	}
+}
+
+func TestWithSenderDropsWhitespaceAndControlOnlyHalves(t *testing.T) {
+	cases := []struct {
+		sender, text, want string
+	}{
+		{"Alice", "\n\t", "Alice"},
+		{"Alice", "   ", "Alice"},
+		{"Alice", "\x1b[31m \n\x1b[0m", "Alice"},
+		{"   \t", "hello", `"hello"`},
+		{"\x1b[31m  \x1b[0m", "hello", `"hello"`},
+		{"   ", "\n\t", ""},
+		{"", "\n", ""},
+	}
+	for _, c := range cases {
+		if got := withSender(c.sender, c.text); got != c.want {
+			t.Errorf("withSender(%q, %q) = %q, want %q", c.sender, c.text, got, c.want)
+		}
+	}
+	if got := orShortID(withSender("   ", "\n\t"), "spaces/A/threads/t1"); got != "t1" {
+		t.Errorf("orShortID(whitespace-only) = %q, want %q", got, "t1")
+	}
+}
+
+func TestRenderAttachmentWhitespaceNameFallsBackToShortID(t *testing.T) {
+	r := Result{
+		Spaces: []SpaceGroup{{
+			Space: SpaceInfo{ID: "spaces/A", Name: "Alpha", Type: "SPACE", Threading: "THREADED_MESSAGES"},
+			Threads: []ThreadGroup{{
+				Thread: ThreadInfo{ID: "spaces/A/threads/t1", headKnown: true},
+				Messages: []MessageInfo{{
+					ID:         "A/t1/m1",
+					CreateTime: at(t, "09:12"),
+					Sender:     Sender{Name: "Alice"},
+					Attachments: []AttachmentInfo{{
+						Name:        "spaces/A/messages/t1.m1/attachments/att99",
+						ContentName: "\x1b[31m \n\x1b[0m",
+					}},
+				}},
+			}},
+		}},
+	}
+	var buf bytes.Buffer
+	if err := r.Text(&buf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "📎 att99\n") {
+		t.Fatalf("expected attachment fallback to short ID att99, got:\n%s", buf.String())
+	}
 }

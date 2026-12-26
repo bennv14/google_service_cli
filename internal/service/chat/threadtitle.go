@@ -2,11 +2,15 @@ package chat
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
 
 	chatapi "google.golang.org/api/chat/v1"
+
+	"github.com/bennv14/google_service_cli/internal/gerr"
 )
 
 // headRef locates a thread whose opening message has to be fetched: where the
@@ -60,14 +64,19 @@ func (e *Engine) resolveThreadTitles(ctx context.Context, groups []SpaceGroup) {
 	// A head the scan never saw usually introduces a sender the scan never
 	// saw either, so their names are collected and resolved together.
 	pending := map[string][]*ThreadInfo{}
-	heads, failures := e.fetchHeads(ctx, refs)
+	heads, failures, globalErr := e.fetchHeads(ctx, refs)
 	// One line however many heads were unreadable. A deleted message, a space
 	// we lost access to, or a plain 404 all land here, and none of them is
 	// worth failing a read command over. On Ctrl-C the in-flight fetches fail
 	// too, and reporting those would tell the user their opening messages are
 	// unreadable when all that happened is that they interrupted the run.
-	if failures > 0 && ctx.Err() == nil {
-		e.warn(plural(failures, "thread", "threads") + ": could not read the opening message")
+	if ctx.Err() == nil {
+		if failures > 0 {
+			e.warn(plural(failures, "thread", "threads") + ": could not read the opening message")
+		}
+		if globalErr != nil {
+			e.warn(fmt.Sprintf("cannot read remaining thread opening messages: %v", gerr.Friendly(globalErr)))
+		}
 	}
 	for i, m := range heads {
 		if m == nil {
@@ -83,9 +92,12 @@ func (e *Engine) resolveThreadTitles(ctx context.Context, groups []SpaceGroup) {
 		th.Title = mi.Text
 		th.HeadSender = mi.Sender.Name
 		th.headKnown = true
-		if id := mi.Sender.ID; id != "" {
+		if id := mi.Sender.ID; id != "" && mi.Sender.Type != "BOT" {
 			pending[id] = append(pending[id], th)
 		}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	e.nameHeads(ctx, pending)
 }
@@ -105,7 +117,7 @@ func (e *Engine) nameHeads(ctx context.Context, pending map[string][]*ThreadInfo
 	sort.Strings(ids) // map order is random; the request must not be
 
 	people, err := e.dir.Lookup(ctx, ids)
-	if err != nil {
+	if err != nil && !isContextErr(err) {
 		e.warn(nameWarning(err))
 	}
 	for id, threads := range pending {
@@ -153,26 +165,46 @@ func headMessageName(threadID string) (string, bool) {
 // first. The count is only of fetches that were attempted and failed, so a
 // cancelled run reports the handful that were in flight rather than every ref
 // it never got to.
-func (e *Engine) fetchHeads(ctx context.Context, refs []headRef) ([]*chatapi.Message, int) {
+func (e *Engine) fetchHeads(ctx context.Context, refs []headRef) ([]*chatapi.Message, int, error) {
+	hctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	out := make([]*chatapi.Message, len(refs))
 	failed := make([]bool, len(refs))
 
 	var wg sync.WaitGroup
+	var globalMu sync.Mutex
+	var globalErr error
 	sem := make(chan struct{}, maxConcurrentSpaces)
 launch:
 	for i, r := range refs {
 		select {
 		case sem <- struct{}{}:
-		case <-ctx.Done():
+		case <-hctx.Done():
 			break launch
 		}
 		wg.Add(1)
 		go func(i int, r headRef) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			if hctx.Err() != nil {
+				return
+			}
 
-			m, err := e.api.GetMessage(ctx, r.name)
+			m, err := e.api.GetMessage(hctx, r.name)
 			if err != nil {
+				if isGlobalAPIError(err) && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+					globalMu.Lock()
+					if globalErr == nil {
+						globalErr = err
+					}
+					globalMu.Unlock()
+					cancel()
+					return
+				}
+				if hctx.Err() != nil && isContextErr(err) {
+					return
+				}
 				failed[i] = true
 				return
 			}
@@ -187,5 +219,5 @@ launch:
 			n++
 		}
 	}
-	return out, n
+	return out, n, globalErr
 }

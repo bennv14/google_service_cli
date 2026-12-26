@@ -79,6 +79,9 @@ func attachmentInfos(atts []*chatapi.Attachment) []AttachmentInfo {
 // messageInfo converts one API message. ok is false for a message that cannot
 // be placed in time, which makes it impossible to sort or filter.
 func messageInfo(m *chatapi.Message, lastRead time.Time, readKnown bool, meID string) (MessageInfo, bool) {
+	if m == nil {
+		return MessageInfo{}, false
+	}
 	ts, err := time.Parse(time.RFC3339Nano, m.CreateTime)
 	if err != nil {
 		return MessageInfo{}, false
@@ -145,6 +148,9 @@ func (e *Engine) resolveNames(ctx context.Context, scans []spaceScan) {
 	var ids []string
 	for _, sc := range scans {
 		for _, m := range sc.msgs {
+			if m.Sender.Type == "BOT" {
+				continue
+			}
 			if id := m.Sender.ID; id != "" && !seen[id] {
 				seen[id] = true
 				ids = append(ids, id)
@@ -155,7 +161,7 @@ func (e *Engine) resolveNames(ctx context.Context, scans []spaceScan) {
 		return
 	}
 	people, err := e.dir.Lookup(ctx, ids)
-	if err != nil {
+	if err != nil && !isContextErr(err) {
 		e.warn(nameWarning(err))
 	}
 	for i := range scans {
@@ -164,8 +170,12 @@ func (e *Engine) resolveNames(ctx context.Context, scans []spaceScan) {
 			if !ok {
 				continue // leave the raw ID; an unknown name is not a failure
 			}
-			scans[i].msgs[j].Sender.Name = p.Name
-			scans[i].msgs[j].Sender.Email = p.Email
+			if p.Name != "" {
+				scans[i].msgs[j].Sender.Name = p.Name
+			}
+			if p.Email != "" {
+				scans[i].msgs[j].Sender.Email = p.Email
+			}
 		}
 	}
 }
@@ -197,14 +207,14 @@ func applyLimit(scans []spaceScan, limit int) []spaceScan {
 		}
 		return x.ID > y.ID
 	})
-	keep := make(map[string]bool, limit)
+	keep := make(map[ref]bool, limit)
 	for _, r := range all[:limit] {
-		keep[scans[r.scan].msgs[r.idx].ID] = true
+		keep[r] = true
 	}
 	for i := range scans {
 		kept := scans[i].msgs[:0]
-		for _, m := range scans[i].msgs {
-			if keep[m.ID] {
+		for j, m := range scans[i].msgs {
+			if keep[ref{i, j}] {
 				kept = append(kept, m)
 			}
 		}
@@ -382,15 +392,16 @@ func applyThreadLimit(groups []SpaceGroup, limit int) []SpaceGroup {
 		}
 		return all[a].id > all[b].id
 	})
-	keep := make(map[string]bool, limit)
+	type threadKey struct{ g, t int }
+	keep := make(map[threadKey]bool, limit)
 	for _, r := range all[:limit] {
-		keep[r.id] = true
+		keep[threadKey{r.g, r.t}] = true
 	}
 	out := groups[:0]
-	for _, g := range groups {
+	for i, g := range groups {
 		kept := make([]ThreadGroup, 0, len(g.Threads))
-		for _, tg := range g.Threads {
-			if keep[tg.Thread.ID] {
+		for j, tg := range g.Threads {
+			if keep[threadKey{i, j}] {
 				kept = append(kept, tg)
 			}
 		}

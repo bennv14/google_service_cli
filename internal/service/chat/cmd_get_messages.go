@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,6 +16,12 @@ import (
 // runQuery is the shared body of every message-reading command; adjust applies
 // a preset's overrides after the flags have been parsed.
 func runQuery(cmd *cobra.Command, d *service.Deps, f *queryFlags, adjust func(*Query)) error {
+	if cmd.Flags().Changed("space") && strings.TrimSpace(f.space) == "" {
+		return errors.New("--space cannot be empty")
+	}
+	if cmd.Flags().Changed("thread") && strings.TrimSpace(f.thread) == "" {
+		return errors.New("thread reference cannot be empty")
+	}
 	ctx := cmd.Context()
 	q, err := f.query(time.Now())
 	if err != nil {
@@ -25,7 +32,12 @@ func runQuery(cmd *cobra.Command, d *service.Deps, f *queryFlags, adjust func(*Q
 		adjust(&q)
 	}
 	if q.Thread != "" && q.Space == "" {
-		return errors.New("--space is required when filtering by --thread")
+		threadSpace, threadName, err := resolveThreadRef(q.Thread, "")
+		if err != nil {
+			return err
+		}
+		q.Space = threadSpace
+		q.Thread = threadName
 	}
 	q.skipThreadTitles = !showsThreadTitles(d, f)
 	// Scanning every space for mentions is the most expensive thing this tool
@@ -58,6 +70,7 @@ func messagesCmd(d *service.Deps) *cobra.Command {
 
 Filters that the API cannot express server-side (mentions) are applied locally,
 so --mention-me across every space reads a lot and prints progress to stderr.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runQuery(cmd, d, f, nil)
 		},
@@ -72,6 +85,7 @@ func unreadCmd(d *service.Deps) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "unread",
 		Short: "Read unread messages across every space (preset for: messages --unread)",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runQuery(cmd, d, f, func(q *Query) { q.UnreadOnly = true })
 		},
@@ -86,6 +100,7 @@ func mentionsCmd(d *service.Deps) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "mentions",
 		Short: "Read messages that mention you (preset for: messages --mention-me --since 7d)",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runQuery(cmd, d, f, func(q *Query) { q.MentionsMe = true })
 		},
@@ -99,16 +114,23 @@ func threadCmd(d *service.Deps) *cobra.Command {
 	f := &queryFlags{}
 	c := &cobra.Command{
 		Use:   "thread <threadId>",
-		Short: "Read one thread in full (preset for: messages --space S --thread T --limit 0)",
+		Short: "Read one thread in full (preset for: messages --thread T --limit 0)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("thread") {
+				return errors.New("do not pass --thread to 'chat thread'; pass the thread ID as the positional argument")
+			}
+			threadRef := strings.TrimSpace(args[0])
+			if threadRef == "" {
+				return errors.New("thread ID cannot be empty")
+			}
 			return runQuery(cmd, d, f, func(q *Query) {
-				q.Thread = args[0]
+				q.Thread = threadRef
 			})
 		},
 	}
 	addQueryFlags(c, f, 0, "")
-	_ = c.MarkFlagRequired("space")
+	_ = c.Flags().MarkHidden("thread")
 	return c
 }
 
@@ -123,13 +145,21 @@ The Chat API has no threads.list, so this scans messages in the window and
 groups them. --limit therefore cuts the number of threads after grouping and
 saves no API calls. The window is scanned in full rather than stopped early,
 because stopping early would show only each thread's tail and mislabel it.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("thread") {
+				return errors.New("do not pass --thread to 'chat threads'; it lists all threads in a space")
+			}
+			if strings.TrimSpace(f.space) == "" {
+				return errors.New("--space cannot be empty")
+			}
 			return runQuery(cmd, d, f, func(q *Query) {
 				q.ThreadLimit, q.Limit = f.limit, 0
 			})
 		},
 	}
 	addQueryFlags(c, f, 20, "30d")
+	_ = c.Flags().MarkHidden("thread")
 	c.Flags().Lookup("limit").Usage = "maximum number of threads (0 = no limit)"
 	_ = c.MarkFlagRequired("space")
 	return c
@@ -144,6 +174,7 @@ func spacesCmd(d *service.Deps) *cobra.Command {
 
 With --unread, only spaces that currently have unread messages are listed, each
 with its unread count. This lists spaces, never messages.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			q, err := f.query(time.Now())
@@ -198,7 +229,7 @@ Supported ID formats:
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			name, err := qualifyMessage(args[0], space)
+			name, err := resolveStrictMessageName(args[0], space)
 			if err != nil {
 				return err
 			}
@@ -212,6 +243,9 @@ Supported ID formats:
 			sm, err := e.Message(ctx, name)
 			if err != nil {
 				return gerr.Friendly(err)
+			}
+			if download && outFile != "" && len(sm.Message.Attachments) > 1 {
+				return fmt.Errorf("cannot use --out when message has multiple attachments; use --output-dir instead")
 			}
 			sm.Opts = renderOpts(cmd, "", links)
 
@@ -238,14 +272,14 @@ Supported ID formats:
 					outW = cmd.ErrOrStderr()
 				}
 				for _, r := range results {
-					label := r.Attachment.ContentName
+					label := strings.TrimSpace(sanitizeInline(r.Attachment.ContentName))
 					if label == "" {
-						label = filepath.Base(r.LocalPath)
+						label = sanitizeInline(filepath.Base(r.LocalPath))
 					}
 					if r.Err != nil {
 						fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to download %s: %v\n", label, gerr.Friendly(r.Err))
 					} else {
-						fmt.Fprintf(outW, "Downloaded %s -> %s\n", label, r.LocalPath)
+						fmt.Fprintf(outW, "Downloaded %s -> %s\n", label, sanitizeInline(r.LocalPath))
 					}
 				}
 			}

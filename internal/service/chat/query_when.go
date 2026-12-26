@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,8 +20,8 @@ func parseWhen(s string, now time.Time) (time.Time, error) {
 		return time.Time{}, nil
 	}
 	if m := relativeRe.FindStringSubmatch(s); m != nil {
-		n, err := strconv.Atoi(m[1])
-		if err != nil {
+		n, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil || n <= 0 {
 			return time.Time{}, invalidWhen(s)
 		}
 		unit := map[string]time.Duration{
@@ -28,6 +29,9 @@ func parseWhen(s string, now time.Time) (time.Time, error) {
 			"h": time.Hour,
 			"m": time.Minute,
 		}[m[2]]
+		if n > math.MaxInt64/int64(unit) {
+			return time.Time{}, invalidWhen(s)
+		}
 		return now.Add(-time.Duration(n) * unit), nil
 	}
 	// A bare date means midnight in the machine's zone, not UTC.
@@ -51,15 +55,24 @@ func invalidWhen(s string) error {
 // This ensures the rounded count never overflows into the next unit.
 func windowLabel(since, until, now time.Time) string {
 	const stamp = "2006-01-02 15:04"
+	format := func(t time.Time) string {
+		if !now.IsZero() {
+			t = t.In(now.Location())
+		}
+		return t.Format(stamp)
+	}
 	switch {
 	case since.IsZero() && until.IsZero():
 		return "all time"
 	case since.IsZero():
-		return "until " + until.Format(stamp)
+		return "until " + format(until)
 	case !until.IsZero():
-		return since.Format(stamp) + " → " + until.Format(stamp)
+		return format(since) + " → " + format(until)
 	}
 	d := now.Sub(since)
+	if d < 0 {
+		return format(since) + " → now"
+	}
 
 	// Round to minutes and check if we should display in minutes.
 	minutes := int(d.Round(time.Minute).Minutes())
@@ -82,10 +95,10 @@ func windowLabel(since, until, now time.Time) string {
 func buildMessageFilter(since, until time.Time, thread string) string {
 	var parts []string
 	if !since.IsZero() {
-		parts = append(parts, fmt.Sprintf("create_time > %q", since.UTC().Format(time.RFC3339)))
+		parts = append(parts, fmt.Sprintf("create_time > %q", since.UTC().Format(time.RFC3339Nano)))
 	}
 	if !until.IsZero() {
-		parts = append(parts, fmt.Sprintf("create_time < %q", until.UTC().Format(time.RFC3339)))
+		parts = append(parts, fmt.Sprintf("create_time < %q", until.UTC().Format(time.RFC3339Nano)))
 	}
 	if thread != "" {
 		parts = append(parts, fmt.Sprintf("thread.name = %q", thread))

@@ -208,7 +208,7 @@ func (c *Client) SpaceReadState(ctx context.Context, spaceName string) (string, 
 func (c *Client) LatestMessages(ctx context.Context, parent string, n int) ([]*chatapi.Message, error) {
 	res, err := c.svc.Spaces.Messages.List(parent).Context(ctx).
 		PageSize(int64(n)).
-		OrderBy("create_time DESC").
+		OrderBy("createTime DESC").
 		Fields("messages(" + probeFields + ")").
 		Do()
 	if err != nil {
@@ -229,7 +229,7 @@ func (c *Client) GetMessage(ctx context.Context, name string) (*chatapi.Message,
 // and writes it atomically to targetPath via a temporary file in the same directory.
 // Any transfer, close, or rename error cleans up the temporary file without
 // disturbing a pre-existing file at targetPath.
-func (c *Client) DownloadMedia(ctx context.Context, resourceName, targetPath string) (err error) {
+func (c *Client) DownloadMedia(ctx context.Context, resourceName, targetPath string) error {
 	resp, err := c.svc.Media.Download(resourceName).Context(ctx).Download()
 	if err != nil {
 		return err

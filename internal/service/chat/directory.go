@@ -2,12 +2,14 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"strings"
 	"sync"
 
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 	peopleapi "google.golang.org/api/people/v1"
 
@@ -38,13 +40,25 @@ func (nullDirectory) Lookup(context.Context, []string) (map[string]Person, error
 	return nil, nil
 }
 
-// nameWarning phrases a directory failure for the user. The overwhelmingly
-// likely cause is a token minted before directory.readonly was requested, so
-// the message leads with that fix. The indent lines the second line up under
-// the first, past the "warning: " prefix report() adds.
+func isContextErr(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// nameWarning phrases a directory failure for the user. When gerr.Friendly
+// already supplies a specific remediation (API disabled or missing OAuth
+// scopes), that remediation stands on its own; otherwise it suggests re-logging
+// in because a token minted before directory.readonly was requested is the most
+// common cause.
 func nameWarning(err error) string {
+	friendly := gerr.Friendly(err)
+	if gerr.IsAPINotEnabled(err) || gerr.IsInsufficientScope(err) {
+		return fmt.Sprintf("cannot resolve sender names: %v", friendly)
+	}
+	if ge, ok := errors.AsType[*googleapi.Error](err); ok && (ge.Code == http.StatusTooManyRequests || ge.Code >= 500) {
+		return fmt.Sprintf("cannot resolve sender names: %v", friendly)
+	}
 	return fmt.Sprintf("cannot resolve sender names: %v\n         "+
-		"run 'gsvc auth login' to enable sender names", gerr.Friendly(err))
+		"run 'gsvc auth login' to enable sender names", friendly)
 }
 
 const (
@@ -75,13 +89,32 @@ func newPeopleDirectory(ctx context.Context, hc *http.Client, opts ...option.Cli
 	return &peopleDirectory{svc: svc}, nil
 }
 
-// Lookup resolves ids in parallel batches. A batch that fails leaves its people
+// Lookup resolves ids in parallel batches. Non-numeric or non-user IDs (such as
+// "users/app" for bots) are skipped because People API rejects the entire batch
+// if any resourceName is invalid. A batch that fails leaves its people
 // unresolved and records the error; the batches that succeeded are still
 // returned, because half a screen of names beats none.
 func (d *peopleDirectory) Lookup(ctx context.Context, ids []string) (map[string]Person, error) {
+	seen := make(map[string]bool, len(ids))
+	valid := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if isPeopleUserID(id) && !seen[id] {
+			seen[id] = true
+			valid = append(valid, id)
+		}
+	}
+	if len(valid) == 0 {
+		return nil, nil
+	}
+	ids = valid
+
+	bctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	out := make(map[string]Person, len(ids))
 	var mu sync.Mutex
 	var firstErr error
+	var globalErr error
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, maxConcurrentBatches)
 
@@ -90,32 +123,50 @@ launch:
 		end := min(start+peopleBatchSize, len(ids))
 		select {
 		case sem <- struct{}{}:
-		case <-ctx.Done():
-			mu.Lock()
-			if firstErr == nil {
-				firstErr = ctx.Err()
-			}
-			mu.Unlock()
+		case <-bctx.Done():
 			break launch
 		}
 		wg.Add(1)
 		go func(batch []string) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			if bctx.Err() != nil {
+				return
+			}
 
-			people, err := d.batch(ctx, batch)
-			mu.Lock()
-			defer mu.Unlock()
+			people, err := d.batch(bctx, batch)
 			if err != nil {
+				if isGlobalAPIError(err) && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+					mu.Lock()
+					if globalErr == nil {
+						globalErr = err
+					}
+					mu.Unlock()
+					cancel()
+					return
+				}
+				if bctx.Err() != nil && isContextErr(err) {
+					return
+				}
+				mu.Lock()
 				if firstErr == nil {
 					firstErr = err
 				}
+				mu.Unlock()
 				return
 			}
+			mu.Lock()
 			maps.Copy(out, people)
+			mu.Unlock()
 		}(ids[start:end])
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return out, ctx.Err()
+	}
+	if globalErr != nil {
+		return out, globalErr
+	}
 	return out, firstErr
 }
 
@@ -148,6 +199,13 @@ func (d *peopleDirectory) batch(ctx context.Context, ids []string) (map[string]P
 	return out, nil
 }
 
+// isPeopleUserID reports whether chatID has the numeric "users/{digits}" shape
+// accepted by Google People API's people.getBatchGet endpoint.
+func isPeopleUserID(chatID string) bool {
+	rest, ok := strings.CutPrefix(chatID, "users/")
+	return ok && isASCIIAllDigits(rest)
+}
+
 // toPeopleName turns a Chat "users/{id}" into a People "people/{id}".
 func toPeopleName(chatID string) string {
 	return "people/" + strings.TrimPrefix(chatID, "users/")
@@ -160,19 +218,33 @@ func toChatID(peopleName string) string {
 }
 
 func displayName(p *peopleapi.Person) string {
+	var fallback string
 	for _, n := range p.Names {
-		if n != nil && n.DisplayName != "" {
+		if n == nil || n.DisplayName == "" {
+			continue
+		}
+		if n.Metadata != nil && n.Metadata.Primary {
 			return n.DisplayName
 		}
+		if fallback == "" {
+			fallback = n.DisplayName
+		}
 	}
-	return ""
+	return fallback
 }
 
 func primaryEmail(p *peopleapi.Person) string {
+	var fallback string
 	for _, e := range p.EmailAddresses {
-		if e != nil && e.Value != "" {
+		if e == nil || e.Value == "" {
+			continue
+		}
+		if e.Metadata != nil && e.Metadata.Primary {
 			return e.Value
 		}
+		if fallback == "" {
+			fallback = e.Value
+		}
 	}
-	return ""
+	return fallback
 }

@@ -1,6 +1,9 @@
 package chat
 
 import (
+	"errors"
+	"strings"
+
 	"github.com/spf13/cobra"
 
 	"github.com/bennv14/google_service_cli/internal/gerr"
@@ -26,6 +29,9 @@ New text can come from a second positional argument, --text/-m, or piped stdin.`
 			body, err := resolveTextInput(cmd, cmd.Flags().Changed("text"), text, args[1:])
 			if err != nil {
 				return err
+			}
+			if strings.TrimSpace(body) == "" {
+				return errors.New("message text cannot be empty")
 			}
 
 			w, err := newChatWriter(ctx, d, true, refreshNames)

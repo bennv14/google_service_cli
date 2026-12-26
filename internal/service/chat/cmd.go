@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -77,6 +78,12 @@ type queryFlags struct {
 }
 
 func (f *queryFlags) query(now time.Time) (Query, error) {
+	if f.space != "" && strings.TrimSpace(f.space) == "" {
+		return Query{}, errors.New("--space cannot be empty")
+	}
+	if f.thread != "" && strings.TrimSpace(f.thread) == "" {
+		return Query{}, errors.New("thread reference cannot be empty")
+	}
 	since, err := parseWhen(f.since, now)
 	if err != nil {
 		return Query{}, err
@@ -85,10 +92,21 @@ func (f *queryFlags) query(now time.Time) (Query, error) {
 	if err != nil {
 		return Query{}, err
 	}
+	if !since.IsZero() && !until.IsZero() && !since.Before(until) {
+		return Query{}, errors.New("--since must be before --until")
+	}
+	if f.limit < 0 {
+		return Query{}, fmt.Errorf("invalid --limit %d: must be >= 0", f.limit)
+	}
 	switch f.group {
 	case "", "space", "thread", "flat":
 	default:
 		return Query{}, fmt.Errorf("invalid --group %q: use space, thread, or flat", f.group)
+	}
+	for _, t := range f.types {
+		if _, ok := spaceTypeAliases[strings.ToLower(strings.TrimSpace(t))]; !ok {
+			return Query{}, fmt.Errorf("invalid --type %q: use space, dm, or group", t)
+		}
 	}
 	return Query{
 		Space:      f.space,
@@ -110,7 +128,7 @@ const annotationNoDirectory = "noDirectory"
 // addQueryFlags registers the flags shared by every message-reading command.
 func addQueryFlags(c *cobra.Command, f *queryFlags, limitDefault int, sinceDefault string) {
 	c.Flags().StringVar(&f.space, "space", "", "space ID, display name, or a DM partner's email")
-	c.Flags().StringVar(&f.thread, "thread", "", "thread resource name (spaces/X/threads/Y)")
+	c.Flags().StringVar(&f.thread, "thread", "", "thread resource name, Chat URL, or short ID (short ID requires --space)")
 	c.Flags().StringVar(&f.since, "since", sinceDefault, "lower time bound: 3d, 12h, 30m, 2026-07-25, or RFC3339")
 	c.Flags().StringVar(&f.until, "until", "", "upper time bound: same forms as --since")
 	c.Flags().BoolVar(&f.unread, "unread", false, "only messages you have not read")
@@ -188,6 +206,10 @@ func newChatWriter(ctx context.Context, d *service.Deps, withDir, refreshNames b
 	return NewWriter(cl, dir), nil
 }
 
+// maxStdinBytes bounds piped stdin message reads so an accidental large pipe
+// fails cleanly instead of exhausting memory.
+const maxStdinBytes = 1 << 20
+
 // resolveTextInput resolves message text from at most one explicit source
 // (--text flag or positional arg), falling back to non-interactive stdin.
 func resolveTextInput(cmd *cobra.Command, hasTextFlag bool, textFlag string, posArgs []string) (string, error) {
@@ -203,9 +225,12 @@ func resolveTextInput(cmd *cobra.Command, hasTextFlag bool, textFlag string, pos
 	}
 	in := cmd.InOrStdin()
 	if in != nil && !isTerminalReader(in) {
-		b, err := io.ReadAll(in)
+		b, err := io.ReadAll(io.LimitReader(in, maxStdinBytes+1))
 		if err != nil {
 			return "", err
+		}
+		if len(b) > maxStdinBytes {
+			return "", fmt.Errorf("stdin message input is too large (exceeds %d bytes)", maxStdinBytes)
 		}
 		return string(b), nil
 	}
@@ -233,10 +258,14 @@ func newDirectory(ctx context.Context, d *service.Deps, hc *http.Client, refresh
 // means "do not cache": with no config directory and no profile there is
 // nowhere safe to write.
 func nameCachePath(d *service.Deps) string {
-	if d.ConfigDir == "" || d.Profile.Name == "" {
+	name := d.Profile.Name
+	if d.ConfigDir == "" || name == "" ||
+		name == "." || name == ".." ||
+		strings.ContainsAny(name, `/\`) ||
+		filepath.Base(name) != name {
 		return ""
 	}
-	return filepath.Join(d.ConfigDir, "cache", "people-"+d.Profile.Name+".json")
+	return filepath.Join(d.ConfigDir, "cache", "people-"+name+".json")
 }
 
 // writer picks the output writer. chat's natural default is `text`, but the
@@ -287,22 +316,15 @@ func newRenderOpts(tty bool, group string, showLinks bool) RenderOpts {
 }
 
 // isTerminal reports whether w is an interactive terminal; colour and OSC 8
-// hyperlinks are suppressed everywhere else so pipes stay clean.
+// hyperlinks are suppressed everywhere else so pipes and /dev/null stay clean.
 func isTerminal(w io.Writer) bool {
-	return isCharDevice(w)
+	f, ok := w.(*os.File)
+	return ok && f != nil && isTerminalFile(f)
 }
 
 func isTerminalReader(r io.Reader) bool {
-	return isCharDevice(r)
-}
-
-func isCharDevice(v any) bool {
-	f, ok := v.(*os.File)
-	if !ok {
-		return false
-	}
-	st, err := f.Stat()
-	return err == nil && st.Mode()&os.ModeCharDevice != 0
+	f, ok := r.(*os.File)
+	return ok && f != nil && isTerminalFile(f)
 }
 
 // report writes warnings, per-space failures, and the scan summary to stderr,
@@ -320,13 +342,13 @@ func reportSpaceErrors(w io.Writer, errs []SpaceError) {
 		if name == "" {
 			name = se.SpaceID
 		}
-		fmt.Fprintf(w, "warning: %s: %v\n", name, gerr.Friendly(se.Err))
+		fmt.Fprintf(w, "warning: %s: %s\n", sanitizeInline(name), sanitizeInline(fmt.Sprint(gerr.Friendly(se.Err))))
 	}
 }
 
 func reportWarnings(w io.Writer, msgs []string) {
 	for _, m := range msgs {
-		fmt.Fprintf(w, "warning: %s\n", m)
+		fmt.Fprintf(w, "warning: %s\n", sanitizeBody(m))
 	}
 }
 
